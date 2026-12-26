@@ -16,6 +16,7 @@ from ui.pages.screen_page import bus as frame_bus
 
 log = get_logger("vortex.tiktok")
 
+
 class TikTokBot:
     def __init__(self, account_id: str, cfg: dict, browser: BotBrowser,
                  state_dir: Path, ask_code=None, captcha_cfg=None,
