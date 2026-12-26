@@ -8,14 +8,15 @@ from core.recovery import heal
 from core.captcha import CaptchaSolver
 from core.selectors import SelectorRegistry
 from core.selector_sync import SelectorSync, default_bundles
-from core.stealth import (gauss_pause, human_click, human_move,
-                          human_scroll, human_type, human_delay)
 from core.tiktok import schedule as sched
 from core.llm import LLM
 from core.planner import planner
 from core.learner import learner
 from core.strategist import strategist
 from core.curiosity import curiosity
+from core.humanizer import humanizer
+from core.mind import mind
+from core.dream import dream
 from ui.pages.screen_page import bus as frame_bus
 
 log = get_logger("vortex.tiktok")
@@ -41,8 +42,13 @@ class TikTokBot:
         self._ask_code = ask_code
         self._llm = LLM(cfg.get("llm") or {})
         self._topics_cache: list[str] = []
+        self._human = humanizer
+        self._mind = mind
+        self._mind.set_goal(self._where, "tt_action",
+                            "успешные действия", target=50,
+                            deadline_s=24 * 3600)
 
-    # ---------- topics (auto) ----------
+    # ---------- topics ----------
 
     def _base_topics(self) -> list[str]:
         cfg_topics = self.cfg.get("topics") or []
@@ -99,7 +105,8 @@ class TikTokBot:
                 pass
         return {"entered_at": time.time(), "warmed": False,
                 "posted_today": 0, "posted_date": "",
-                "trends": [], "lessons": [], "last_pub_ts": 0}
+                "trends": [], "lessons": [], "last_pub_ts": 0,
+                "dream_date": ""}
 
     def _save_state(self) -> None:
         self.state_dir.mkdir(parents=True, exist_ok=True)
@@ -129,12 +136,16 @@ class TikTokBot:
         await self._attach_stream()
         self._captcha = self._make_captcha()
         self._preload_selectors("tiktok")
+        self._human.start_session()
         log.info("[%s] tiktok bot up", self.account_id)
         try:
             while not self._stop:
                 try:
                     await self._recover()
                     await self._guard_captcha()
+                    p = self._human.rest_if_needed()
+                    if p:
+                        await self._sleep(p)
                     decision = planner.tiktok_decision(
                         self._where, self.state, self.cfg)
                     if decision == "wait":
@@ -150,6 +161,7 @@ class TikTokBot:
                 except Exception as e:
                     await self._handle_error(e)
         finally:
+            self._human.end_session()
             await self.browser.close()
 
     # ---------- guards ----------
@@ -163,7 +175,7 @@ class TikTokBot:
                         self.account_id)
             heal.learn(self._where, "captcha_block",
                        "wait_auto")
-            await asyncio.sleep(gauss_pause(5000, 15000, 0.4))
+            await asyncio.sleep(self._human.pause(5, 15))
 
     async def _recover(self) -> None:
         hint = heal.suggest(self._where)
@@ -171,7 +183,7 @@ class TikTokBot:
             try:
                 await self.browser.page.reload(
                     wait_until="domcontentloaded", timeout=30000)
-                await asyncio.sleep(random.uniform(2, 4))
+                await asyncio.sleep(self._human.pause(2, 4))
             except Exception:
                 pass
         elif hint == "reattach_stream":
@@ -199,7 +211,7 @@ class TikTokBot:
             heal.learn(self._where, err, "longer_backoff")
         else:
             heal.learn(self._where, err, "reload_page")
-        await asyncio.sleep(random.uniform(5, 20))
+        await asyncio.sleep(self._human.pause(5, 20))
 
     async def _attach_stream(self) -> None:
         async def on_frame(b64: str) -> None:
@@ -215,6 +227,7 @@ class TikTokBot:
 
     async def _tick(self) -> None:
         if sched.in_sleep_window():
+            await self._nightly()
             await self._sleep(300)
             return
         if not self.state["warmed"]:
@@ -233,6 +246,17 @@ class TikTokBot:
         await self._activity_session(mode, active_min)
         await self._sleep(rest_min * 60)
 
+    async def _nightly(self) -> None:
+        today = sched.now_msk().strftime("%Y-%m-%d")
+        if self.state.get("dream_date") == today:
+            return
+        self.state["dream_date"] = today
+        self._save_state()
+        try:
+            dream.run(self._where, ["tt_action", "publish"])
+        except Exception as e:
+            log.warning("dream: %s", e)
+
     async def _sleep(self, seconds: float) -> None:
         end = time.time() + seconds
         while time.time() < end and not self._stop:
@@ -250,9 +274,11 @@ class TikTokBot:
         for _ in range(random.randint(3, 7)):
             await self._guard_captcha()
             await self._watch_video(random.uniform(4, 18))
-            action = random.choices(
-                ["like", "comment", "follow", "scroll"],
-                weights=[0.35, 0.12, 0.08, 0.45])[0]
+            action = self._mind.choose(
+                self._where, "tt_action",
+                ["like", "comment", "follow", "scroll"])
+            if await self._human.maybe_distract(page):
+                pass
             if action == "like":
                 await self._like_current()
             elif action == "comment":
@@ -260,10 +286,10 @@ class TikTokBot:
             elif action == "follow":
                 await self._follow_current()
             else:
-                await human_scroll(page, prob=0.9)
+                await self._human.scroll(page, prob=0.9)
             learner.action(self._where, "tt_action", action,
                            "ok", 1.0)
-            await asyncio.sleep(gauss_pause(1500, 9000, 0.5))
+            await asyncio.sleep(self._human.pause(1.5, 9.0))
 
     # ---------- explore ----------
 
@@ -281,8 +307,8 @@ class TikTokBot:
             await self._watch_video(random.uniform(3, 10))
             if random.random() < 0.4:
                 await self._like_current()
-            await human_scroll(self.browser.page, prob=0.6)
-            await asyncio.sleep(gauss_pause(1000, 6000, 0.5))
+            await self._human.scroll(self.browser.page, prob=0.6)
+            await asyncio.sleep(self._human.pause(1.0, 6.0))
 
     # ---------- activity ----------
 
@@ -290,6 +316,10 @@ class TikTokBot:
                                 active_min: int) -> None:
         end = time.time() + active_min * 60
         while time.time() < end and not self._stop:
+            p = self._human.rest_if_needed()
+            if p:
+                await self._sleep(p)
+                continue
             decision = planner.tiktok_decision(
                 self._where, self.state, self.cfg)
             if decision == "wait":
@@ -320,8 +350,8 @@ class TikTokBot:
                 await self._like_current()
                 learner.action(self._where, "tt_action",
                                "like", "ok", 1.0)
-            await human_scroll(page, prob=0.7)
-            await asyncio.sleep(gauss_pause(1200, 8000, 0.5))
+            await self._human.scroll(page, prob=0.7)
+            await asyncio.sleep(self._human.pause(1.2, 8.0))
 
     async def _recs_round(self) -> None:
         page = self.browser.page
@@ -341,8 +371,8 @@ class TikTokBot:
                         random.choice(topics))
                     learner.action(self._where, "tt_action",
                                    "comment", "ok", 1.0)
-            await human_scroll(page, prob=0.85)
-            await asyncio.sleep(gauss_pause(1000, 7000, 0.5))
+            await self._human.scroll(page, prob=0.85)
+            await asyncio.sleep(self._human.pause(1.0, 7.0))
             await self._maybe_publish()
 
     async def _analyze_trends(self) -> None:
@@ -359,8 +389,8 @@ class TikTokBot:
             meta = await self._read_video_meta()
             if meta:
                 collected.append(meta)
-            await human_scroll(page, prob=0.9)
-            await asyncio.sleep(gauss_pause(900, 4000, 0.5))
+            await self._human.scroll(page, prob=0.9)
+            await asyncio.sleep(self._human.pause(0.9, 4.0))
         for m in collected:
             if m not in self.state["trends"]:
                 self.state["trends"].append(m)
@@ -428,7 +458,7 @@ class TikTokBot:
             await page.goto(
                 "https://www.tiktok.com/tiktokstudio/upload",
                 wait_until="domcontentloaded", timeout=45000)
-            await asyncio.sleep(random.uniform(2.5, 5.0))
+            await asyncio.sleep(self._human.pause(2.5, 5.0))
             await self._guard_captcha()
             await self.sel_sync.ensure_domain(
                 page, "tiktok",
@@ -439,7 +469,7 @@ class TikTokBot:
                 file_input = await page.wait_for_selector(
                     'input[type="file"]', timeout=15000)
             await file_input.set_input_files(str(video_path))
-            await asyncio.sleep(random.uniform(4, 8))
+            await asyncio.sleep(self._human.pause(4, 8))
             await self._guard_captcha()
             desc = await self.selectors.find(
                 page, "tiktok", "caption_input", timeout=4000)
@@ -448,9 +478,9 @@ class TikTokBot:
                     'div[contenteditable="true"]')
             if desc:
                 await desc.click()
-                await human_type(
+                await self._human.type_text(
                     page, self._make_caption(topic))
-            await asyncio.sleep(random.uniform(1.5, 3.5))
+            await asyncio.sleep(self._human.pause(1.5, 3.5))
             btn = await self.selectors.find(
                 page, "tiktok", "post_btn", timeout=4000)
             if not btn:
@@ -459,13 +489,13 @@ class TikTokBot:
             if btn:
                 box = await btn.bounding_box()
                 if box:
-                    await human_click(
+                    await self._human.click(
                         page,
                         box["x"] + box["width"] / 2,
                         box["y"] + box["height"] / 2)
                 else:
                     await btn.click()
-            await asyncio.sleep(random.uniform(5, 10))
+            await asyncio.sleep(self._human.pause(5, 10))
             return True
         except Exception as e:
             heal.learn(self._where, str(e), "reload_page")
@@ -490,7 +520,7 @@ class TikTokBot:
             await page.goto("https://www.tiktok.com",
                             wait_until="domcontentloaded",
                             timeout=45000)
-            await asyncio.sleep(random.uniform(1.5, 3.5))
+            await asyncio.sleep(self._human.pause(1.5, 3.5))
             await self._guard_captcha()
             await self.sel_sync.ensure_domain(
                 page, "tiktok", ["search_input"])
@@ -501,10 +531,10 @@ class TikTokBot:
                     'input[type="search"], input[name="q"]',
                     timeout=10000)
             await inp.click()
-            await human_type(page, topic)
-            await asyncio.sleep(human_delay(0.3, 0.2))
+            await self._human.type_text(page, topic)
+            await asyncio.sleep(self._human.pause(0.2, 0.5))
             await page.keyboard.press("Enter")
-            await asyncio.sleep(random.uniform(2.5, 5.5))
+            await asyncio.sleep(self._human.pause(2.5, 5.5))
             await self._guard_captcha()
         except Exception as e:
             log.warning("[%s] search failed: %s",
@@ -516,7 +546,7 @@ class TikTokBot:
             await page.goto("https://www.tiktok.com/foryou",
                             wait_until="domcontentloaded",
                             timeout=45000)
-            await asyncio.sleep(random.uniform(2, 4))
+            await asyncio.sleep(self._human.pause(2, 4))
             await self._guard_captcha()
         except Exception as e:
             log.warning("[%s] feed failed: %s",
@@ -525,10 +555,11 @@ class TikTokBot:
     async def _watch_video(self, seconds: float) -> None:
         end = time.time() + seconds
         while time.time() < end and not self._stop:
-            await human_move(self.browser.page,
-                             random.randint(200, 800),
-                             random.randint(200, 600))
-            await asyncio.sleep(random.uniform(0.3, 1.2))
+            await self._human.move_mouse(
+                self.browser.page,
+                random.randint(200, 800),
+                random.randint(200, 600))
+            await asyncio.sleep(self._human.pause(0.3, 1.2))
 
     async def _like_current(self) -> None:
         page = self.browser.page
@@ -540,7 +571,7 @@ class TikTokBot:
             if btn:
                 box = await btn.bounding_box()
                 if box:
-                    await human_click(
+                    await self._human.click(
                         page,
                         box["x"] + box["width"] / 2,
                         box["y"] + box["height"] / 2)
@@ -560,22 +591,22 @@ class TikTokBot:
             if btn:
                 box = await btn.bounding_box()
                 if box:
-                    await human_click(
+                    await self._human.click(
                         page,
                         box["x"] + box["width"] / 2,
                         box["y"] + box["height"] / 2)
                     await asyncio.sleep(
-                        random.uniform(1.5, 3))
+                        self._human.pause(1.5, 3.0))
                     inp = await self.selectors.find(
                         page, "tiktok", "comment_input",
                         timeout=3000)
                     if inp:
                         await inp.click()
-                        await human_type(
+                        await self._human.type_text(
                             page, random.choice(texts))
                         await page.keyboard.press("Enter")
                         await asyncio.sleep(
-                            random.uniform(1.0, 2.5))
+                            self._human.pause(1.0, 2.5))
         except Exception:
             pass
 
@@ -589,7 +620,7 @@ class TikTokBot:
             if btn:
                 box = await btn.bounding_box()
                 if box:
-                    await human_click(
+                    await self._human.click(
                         page,
                         box["x"] + box["width"] / 2,
                         box["y"] + box["height"] / 2)
