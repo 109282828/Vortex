@@ -79,7 +79,8 @@ class VortexApp:
         self.settings_page = SettingsPage()
         self.tiktok_page = TikTokPage(
             self.tt_store,
-            adder=TikTokAdder(self.tt_store, make_ask_code(self.loop)))
+            adder=TikTokAdder(self.tt_store, make_ask_code(self.loop)),
+            loop=self.loop)
         self.chart_page = ChartPage(self.tr_store,
                                     self.cfg["trading"]["site"])
         self.screen_page = ScreenPage()
@@ -97,6 +98,8 @@ class VortexApp:
         self.shell.restart_requested.connect(self.restart_all)
         self.settings_page.saved.connect(self._on_settings_saved)
         self.tiktok_page.account_added.connect(
+            lambda _a: self._rebuild_bots())
+        self.tiktok_page.account_removed.connect(
             lambda _a: self._rebuild_bots())
         self.chart_page.account_added.connect(
             lambda _a: self._rebuild_bots())
@@ -136,7 +139,8 @@ class VortexApp:
             engine = pick_engine(f"tiktok:{acc['id']}")
             browser = BotBrowser(acc["id"], headless=False, engine=engine)
             bot = TikTokBot(acc["id"], self.cfg["tiktok"], browser,
-                            DATA_DIR, ask_code=ask, captcha_cfg=cap)
+                            DATA_DIR, ask_code=ask, captcha_cfg=cap,
+                            selectors=self.selectors)
             bot._gen = self.generator
             self.manager.register(BotTask(
                 f"tiktok:{acc['id']}", "tiktok",
