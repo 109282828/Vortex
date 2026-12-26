@@ -7,6 +7,7 @@ from PyQt6.QtWidgets import (QWidget, QVBoxLayout, QHBoxLayout, QLabel,
                              QFormLayout, QSpinBox, QDoubleSpinBox,
                              QCheckBox, QMessageBox)
 from ui import theme
+from ui.pages.captcha_stats import CaptchaStatsWidget
 from config import store as cfg_store
 
 class SettingsPage(QWidget):
@@ -24,7 +25,6 @@ class SettingsPage(QWidget):
         title.setProperty("class", "title")
         head.addWidget(title)
         head.addStretch(1)
-
         self.btn_save = QPushButton("Сохранить")
         self.btn_save.setProperty("class", "primary")
         self.btn_save.setCursor(Qt.CursorShape.PointingHandCursor)
@@ -33,9 +33,9 @@ class SettingsPage(QWidget):
         outer.addLayout(head)
 
         hint = QLabel(
-            "Меняется вообще всё: параметры, лимиты, тайминги, темы, ссылки, "
+            "Меняется всё: параметры, лимиты, тайминги, темы, ссылки, "
             "поведение. Сохраняется в %APPDATA%/VortexBots/config.json "
-            "атомарно; пароли и токены шифруются.")
+            "атомарно; пароли, токены и API-ключи шифруются.")
         hint.setProperty("class", "sub")
         hint.setWordWrap(True)
         outer.addWidget(hint)
@@ -51,9 +51,11 @@ class SettingsPage(QWidget):
         self.vlay.setContentsMargins(4, 4, 4, 4)
         self.vlay.setSpacing(18)
 
-        self._build()
+        # блок статистики капч — сверху
+        self.captcha_stats = CaptchaStatsWidget()
+        self.vlay.addWidget(self.captcha_stats)
 
-    # ---------- build ----------
+        self._build()
 
     def _build(self) -> None:
         data = cfg_store.load()
@@ -70,8 +72,8 @@ class SettingsPage(QWidget):
 
         title = QLabel(name.upper())
         title.setStyleSheet(
-            f"font-size: 14px; font-weight: 800; "
-            f"color: {theme.ACCENT}; letter-spacing: 2px;")
+            f"font-size: 14px; font-weight: 800; color: {theme.ACCENT}; "
+            f"letter-spacing: 2px;")
         root.addWidget(title)
 
         form = QFormLayout()
@@ -113,10 +115,11 @@ class SettingsPage(QWidget):
             self._fields[path] = ("json", w)
             return w
         w = QLineEdit(str(val))
+        if "key" in path.lower() or "password" in path.lower() or \
+           "token" in path.lower():
+            w.setEchoMode(QLineEdit.EchoMode.Password)
         self._fields[path] = ("str", w)
         return w
-
-    # ---------- save ----------
 
     def _save(self) -> None:
         data = cfg_store.load()
@@ -145,6 +148,7 @@ class SettingsPage(QWidget):
             QMessageBox.warning(self, "Настройки", f"Не сохранено: {e}")
             return
         self.saved.emit()
+        self.captcha_stats.refresh()
         QMessageBox.information(self, "Настройки", "Сохранено.")
 
     def reload(self) -> None:
@@ -154,4 +158,6 @@ class SettingsPage(QWidget):
             if w:
                 w.deleteLater()
         self._fields.clear()
+        self.captcha_stats = CaptchaStatsWidget()
+        self.vlay.addWidget(self.captcha_stats)
         self._build()
