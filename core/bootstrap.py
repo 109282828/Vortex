@@ -38,7 +38,6 @@ def _which(name: str) -> Optional[str]:
     return shutil.which(name)
 
 def ensure_python_deps() -> bool:
-    """Проверяет базовые пакеты; если чего-то нет — пробует pip."""
     need = ["playwright", "moviepy", "PIL", "psutil", "cryptography"]
     missing = []
     for mod in need:
@@ -48,84 +47,95 @@ def ensure_python_deps() -> bool:
             missing.append({"PIL": "Pillow"}.get(mod, mod))
     if not missing:
         return True
-    log.warning("missing deps: %s", missing)
     for pkg in missing:
-        rc, out = _run([sys.executable, "-m", "pip", "install", pkg],
-                       timeout=300)
+        rc, _ = _run([sys.executable, "-m", "pip", "install", pkg], timeout=300)
         log.info("pip install %s rc=%d", pkg, rc)
     return True
 
 def ensure_playwright_browsers() -> dict:
-    """Ставит chromium, firefox, webkit через playwright install."""
     result = {"chromium": False, "firefox": False, "webkit": False}
     try:
-        from playwright.sync_api import sync_playwright
+        from playwright.sync_api import sync_playwright  # noqa
     except Exception as e:
         log.warning("playwright not importable: %s", e)
         return result
-    rc, out = _run([sys.executable, "-m", "playwright", "install",
-                    "chromium", "firefox", "webkit"], timeout=900)
+    rc, _ = _run([sys.executable, "-m", "playwright", "install",
+                  "chromium", "firefox", "webkit"], timeout=900)
     log.info("playwright install rc=%d", rc)
     if rc == 0:
         result = {"chromium": True, "firefox": True, "webkit": True}
     return result
 
 def ensure_ffmpeg() -> bool:
-    """ffmpeg через imageio-ffmpeg (без системной установки)."""
     try:
         import imageio_ffmpeg
         exe = imageio_ffmpeg.get_ffmpeg_exe()
         if exe and Path(exe).exists():
             os.environ["IMAGEIO_FFMPEG_EXE"] = exe
-            log.info("ffmpeg: %s", exe)
             return True
     except Exception as e:
         log.warning("imageio-ffmpeg: %s", e)
     if _which("ffmpeg"):
         return True
+    rc, _ = _run([sys.executable, "-m", "pip", "install",
+                  "imageio-ffmpeg"], timeout=180)
+    return rc == 0
+
+def ensure_xtts() -> bool:
+    """Ставит TTS/XTTS, если ещё нет (тяжело, но один раз)."""
+    try:
+        import torch  # noqa
+        from TTS.api import TTS  # noqa
+        return True
+    except Exception:
+        pass
+    log.info("installing XTTS (TTS)…")
     rc, out = _run([sys.executable, "-m", "pip", "install",
-                    "imageio-ffmpeg"], timeout=180)
-    log.info("pip imageio-ffmpeg rc=%d", rc)
+                    "TTS==0.22.0", "torch"], timeout=1800)
+    log.info("pip TTS rc=%d", rc)
+    if rc != 0:
+        log.warning("TTS install failed: %s", out[-200:])
+        return False
+    try:
+        from TTS.api import TTS  # noqa
+        return True
+    except Exception:
+        return False
+
+def ensure_ollama() -> bool:
+    """Проверяет Ollama; если нет — пытается поставить через winget."""
+    try:
+        import requests
+        r = requests.get("http://localhost:11434/api/tags", timeout=3)
+        if r.status_code == 200:
+            return True
+    except Exception:
+        pass
+    if _which("ollama"):
+        return True
+    rc, _ = _run(["winget", "install", "-e", "--id", "Ollama.Ollama",
+                  "--accept-package-agreements", "--accept-source-agreements"],
+                 timeout=600)
     return rc == 0
 
 def ensure_models(cfg: dict) -> dict:
-    """Опционально: голос XTTS и локальная LLM, если заданы в конфиге."""
     state = {"xtts": False, "ollama": False}
-    # XTTS — только если есть torch/TTS; не тянем гигабайты без нужды
-    if cfg.get("voice", {}).get("use_xtts"):
-        try:
-            import torch  # noqa
-            import TTS  # noqa
-            state["xtts"] = True
-        except Exception:
-            log.info("xtts not installed, skip auto-install")
-    # Ollama — если задан адрес и он отвечает
-    url = cfg.get("llm", {}).get("ollama_url")
-    if url:
-        try:
-            import requests
-            r = requests.get(url.rstrip("/") + "/api/tags", timeout=5)
-            state["ollama"] = r.status_code == 200
-        except Exception:
-            state["ollama"] = False
+    if cfg.get("voice", {}).get("use_xtts", True):
+        state["xtts"] = ensure_xtts()
+    state["ollama"] = ensure_ollama()
     return state
 
 def ensure_all(cfg: dict, force: bool = False) -> dict:
-    """Полный bootstrap. Возвращает состояние установки."""
     marker = _load_marker()
     if marker.get("done") and not force:
-        log.info("bootstrap already done")
         return marker
-
     t0 = time.time()
     state = {"started": time.time(), "done": False, "steps": {}}
     log.info("bootstrap: start")
-
     state["steps"]["deps"] = ensure_python_deps()
     state["steps"]["browsers"] = ensure_playwright_browsers()
     state["steps"]["ffmpeg"] = ensure_ffmpeg()
     state["steps"]["models"] = ensure_models(cfg)
-
     state["done"] = True
     state["elapsed_s"] = round(time.time() - t0, 1)
     _save_marker(state)
