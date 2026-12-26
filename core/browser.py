@@ -1,5 +1,5 @@
 from __future__ import annotations
-import asyncio, base64, hashlib, os, random, shutil, time
+import asyncio, base64, hashlib, os, random, time
 from pathlib import Path
 from typing import Optional, Callable, Awaitable
 from playwright.async_api import async_playwright, BrowserContext, Page
@@ -9,20 +9,16 @@ from core.stealth import make_profile, stealth_script, Profile
 
 log = get_logger("vortex.browser")
 
-# --- пять движков (Edge выкинут, добавлена Opera) ---
 ENGINES = ["chromium", "firefox", "webkit", "opera", "brave"]
 
-# типовые пути установки branded-Chromium на Windows
 EXEC_PATHS = {
     "opera": [
         r"C:\Users\%USERNAME%\AppData\Local\Programs\Opera\opera.exe",
         r"C:\Program Files\Opera\opera.exe",
-        r"C:\Program Files (x86)\Opera\opera.exe",
-    ],
+        r"C:\Program Files (x86)\Opera\opera.exe"],
     "brave": [
         r"C:\Program Files\BraveSoftware\Brave-Browser\Application\brave.exe",
-        r"C:\Program Files (x86)\BraveSoftware\Brave-Browser\Application\brave.exe",
-    ],
+        r"C:\Program Files (x86)\BraveSoftware\Brave-Browser\Application\brave.exe"],
 }
 
 def _expand(p: str) -> str:
@@ -36,7 +32,6 @@ def _find_exec(engine: str) -> Optional[str]:
     return None
 
 class EnginePool:
-    """Раздаёт движки ботам поровну, с ротацией."""
     def __init__(self, engines: list[str] = None):
         self.engines = engines or ENGINES
         self._cursor = 0
@@ -64,7 +59,6 @@ class EnginePool:
     def warmed(self) -> set[str]:
         return set(self._warmed)
 
-# глобальный пул
 pool = EnginePool()
 
 class BotBrowser:
@@ -82,7 +76,6 @@ class BotBrowser:
         self.page: Optional[Page] = None
         self._cdp = None
         self._on_frame: Optional[Callable[[str], Awaitable[None]]] = None
-        self._stream_task: Optional[asyncio.Task] = None
         self._closed = False
 
     @property
@@ -93,50 +86,36 @@ class BotBrowser:
         p.mkdir(parents=True, exist_ok=True)
         return p
 
-    # ---------- launch ----------
-
     async def _launch(self):
         pw = self._pw
         eng = self.engine
-
         common_args = [
             "--disable-blink-features=AutomationControlled",
-            "--no-first-run",
-            "--no-default-browser-check",
+            "--no-first-run", "--no-default-browser-check",
             "--disable-features=IsolateOrigins,site-per-process",
-            f"--lang={self.profile.locale}",
-        ]
-        kw = dict(
-            headless=self.headless,
-            viewport=self.profile.viewport,
-            locale=self.profile.locale,
-            ignore_https_errors=True,
-        )
+            f"--lang={self.profile.locale}"]
+        kw = dict(headless=self.headless,
+                  viewport=self.profile.viewport,
+                  locale=self.profile.locale,
+                  ignore_https_errors=True)
         if self.proxy:
             kw["proxy"] = self.proxy
-
         if eng == "chromium":
             kw.update(user_agent=self.profile.user_agent,
                       screen=self.profile.screen,
-                      timezone_id=self.profile.timezone,
-                      args=common_args)
+                      timezone_id=self.profile.timezone, args=common_args)
             return await pw.chromium.launch_persistent_context(
                 str(self.profile_dir), **kw)
-
         if eng == "firefox":
             kw.update(user_agent=self.profile.user_agent,
-                      timezone_id=self.profile.timezone,
-                      args=[])
+                      timezone_id=self.profile.timezone, args=[])
             return await pw.firefox.launch_persistent_context(
                 str(self.profile_dir), **kw)
-
         if eng == "webkit":
             kw.update(user_agent=self.profile.user_agent,
                       timezone_id=self.profile.timezone)
             return await pw.webkit.launch_persistent_context(
                 str(self.profile_dir), **kw)
-
-        # opera / brave — branded Chromium через executable_path
         exe = _find_exec(eng)
         if not exe:
             log.warning("[%s] %s not found, fallback → chromium",
@@ -144,15 +123,12 @@ class BotBrowser:
             self.engine = "chromium"
             kw.update(user_agent=self.profile.user_agent,
                       screen=self.profile.screen,
-                      timezone_id=self.profile.timezone,
-                      args=common_args)
+                      timezone_id=self.profile.timezone, args=common_args)
             return await pw.chromium.launch_persistent_context(
                 str(self.profile_dir), **kw)
-
         kw.update(user_agent=self.profile.user_agent,
                   screen=self.profile.screen,
-                  timezone_id=self.profile.timezone,
-                  args=common_args,
+                  timezone_id=self.profile.timezone, args=common_args,
                   executable_path=exe)
         return await pw.chromium.launch_persistent_context(
             str(self.profile_dir), **kw)
@@ -168,11 +144,7 @@ class BotBrowser:
         self.page = self._context.pages[0] if self._context.pages else \
             await self._context.new_page()
         pool.mark_warm(self.engine)
-        log.info("[%s] browser started (%s), ua=%s",
-                 self.account_id, self.engine,
-                 self.profile.user_agent[:32])
-
-    # ---------- screencast ----------
+        log.info("[%s] browser started (%s)", self.account_id, self.engine)
 
     async def attach_screencast(self, cb: Callable[[str], Awaitable[None]],
                                 quality: int = 55, fps: int = 8) -> None:
@@ -185,8 +157,7 @@ class BotBrowser:
                 "format": "jpeg", "quality": quality,
                 "maxWidth": self.profile.viewport["width"],
                 "maxHeight": self.profile.viewport["height"],
-                "everyNthFrame": max(1, 60 // max(1, fps)),
-            })
+                "everyNthFrame": max(1, 60 // max(1, fps))})
 
             async def _pump(event):
                 if event.get("data"):
