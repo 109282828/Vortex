@@ -1,5 +1,5 @@
 from __future__ import annotations
-import asyncio, json, threading
+import json
 from typing import Any
 from PyQt6.QtCore import Qt, pyqtSignal
 from PyQt6.QtWidgets import (QWidget, QVBoxLayout, QHBoxLayout, QLabel,
@@ -8,8 +8,8 @@ from PyQt6.QtWidgets import (QWidget, QVBoxLayout, QHBoxLayout, QLabel,
                              QCheckBox, QMessageBox)
 from ui import theme
 from ui.pages.captcha_stats import CaptchaStatsWidget
-from core.captcha_external import ExternalSolver
 from config import store as cfg_store
+
 
 class SettingsPage(QWidget):
     saved = pyqtSignal()
@@ -17,9 +17,6 @@ class SettingsPage(QWidget):
     def __init__(self):
         super().__init__()
         self._fields: dict[str, tuple[str, QWidget]] = {}
-        self._captcha_status: QLabel | None = None
-        self._captcha_key_field: QLineEdit | None = None
-        self._captcha_provider_field: QLineEdit | None = None
 
         outer = QVBoxLayout(self)
         outer.setContentsMargins(0, 0, 0, 0)
@@ -66,8 +63,6 @@ class SettingsPage(QWidget):
         for section, vals in data.items():
             card = self._section_card(section, vals)
             self.vlay.addWidget(card)
-            if section == "captcha":
-                self._inject_captcha_controls(card)
         self.vlay.addStretch(1)
 
     def _section_card(self, name: str, vals: Any) -> QFrame:
@@ -95,31 +90,9 @@ class SettingsPage(QWidget):
             lbl = QLabel(key)
             lbl.setStyleSheet(f"color: {theme.MUTED}; font-size: 13px;")
             form.addRow(lbl, widget)
-            if path == "captcha.api_key":
-                self._captcha_key_field = widget
-            if path == "captcha.provider":
-                self._captcha_provider_field = widget
 
         card._form = form
         return card
-
-    def _inject_captcha_controls(self, card: QFrame) -> None:
-        row = QHBoxLayout()
-        row.setContentsMargins(0, 6, 0, 0)
-        row.setSpacing(12)
-
-        btn = QPushButton("Проверить ключ")
-        btn.setProperty("class", "ghost")
-        btn.setCursor(Qt.CursorShape.PointingHandCursor)
-        btn.clicked.connect(self._check_captcha_key)
-        row.addWidget(btn)
-
-        self._captcha_status = QLabel("")
-        self._captcha_status.setProperty("class", "sub")
-        self._captcha_status.setWordWrap(True)
-        row.addWidget(self._captcha_status, 1)
-
-        card.layout().addLayout(row)
 
     def _make_widget(self, path: str, val: Any) -> QWidget:
         if isinstance(val, bool):
@@ -181,49 +154,6 @@ class SettingsPage(QWidget):
         self.captcha_stats.refresh()
         QMessageBox.information(self, "Настройки", "Сохранено.")
 
-    # ---------- проверка ключа ----------
-
-    def _check_captcha_key(self) -> None:
-        key = self._captcha_key_field.text().strip() if \
-            self._captcha_key_field else ""
-        provider = self._captcha_provider_field.text().strip() if \
-            self._captcha_provider_field else "2captcha"
-        if not key:
-            self._set_captcha_status("ключ пустой — вставь ключ и нажми снова",
-                                     ok=False)
-            return
-        self._set_captcha_status("проверяю…", ok=None)
-
-        def worker():
-            solver = ExternalSolver(provider=provider or "2captcha",
-                                    api_key=key)
-            try:
-                res = asyncio.run(solver.check_key())
-            except Exception as e:
-                res = {"ok": False, "balance": None, "error": str(e)}
-            if res.get("ok"):
-                msg = f"ключ рабочий · баланс: {res['balance']:.4f}"
-                self._set_captcha_status(msg, ok=True)
-            else:
-                self._set_captcha_status(
-                    f"ключ не принят: {res.get('error', 'ошибка')}",
-                    ok=False)
-
-        threading.Thread(target=worker, daemon=True).start()
-
-    def _set_captcha_status(self, text: str, ok: bool | None = None) -> None:
-        if self._captcha_status is None:
-            return
-        self._captcha_status.setText(text)
-        if ok is True:
-            color = "#3ddc84"
-        elif ok is False:
-            color = "#ff4d6d"
-        else:
-            color = theme.MUTED
-        self._captcha_status.setStyleSheet(
-            f"color: {color}; font-size: 13px;")
-
     def reload(self) -> None:
         while self.vlay.count():
             item = self.vlay.takeAt(0)
@@ -231,9 +161,6 @@ class SettingsPage(QWidget):
             if w:
                 w.deleteLater()
         self._fields.clear()
-        self._captcha_status = None
-        self._captcha_key_field = None
-        self._captcha_provider_field = None
         self.captcha_stats = CaptchaStatsWidget()
         self.vlay.addWidget(self.captcha_stats)
         self._build()
