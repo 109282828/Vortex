@@ -1,10 +1,12 @@
 from __future__ import annotations
-from PyQt6.QtCore import (Qt, QTimer, QPropertyAnimation, QEasingCurve,
-                          QPoint)
+import json, time
+from pathlib import Path
+from PyQt6.QtCore import Qt, QTimer, QPropertyAnimation, QEasingCurve
 from PyQt6.QtWidgets import (QWidget, QVBoxLayout, QHBoxLayout, QLabel,
                              QFrame, QScrollArea, QPushButton,
                              QGraphicsOpacityEffect, QSizePolicy)
 from ui import theme
+from config.store import app_dir
 
 STEPS = [
     ("1. Добавь аккаунты",
@@ -32,9 +34,123 @@ BUTTONS = [
                    "Полезно после смены настроек или селекторов."),
 ]
 
-class MainPage(QWidget):
-    def __init__(self):
+class FarmStatusCard(QFrame):
+    """Живая сводка: боты, капчи, публикации, аптайм."""
+    def __init__(self, manager=None):
         super().__init__()
+        self.manager = manager
+        self._started = time.time()
+        self.setProperty("class", "card")
+        lay = QVBoxLayout(self)
+        lay.setContentsMargins(20, 16, 20, 16)
+        lay.setSpacing(12)
+
+        head = QHBoxLayout()
+        title = QLabel("Статус фермы")
+        title.setStyleSheet(
+            f"font-size: 16px; font-weight: 700; color: {theme.TEXT};")
+        head.addWidget(title)
+        self.live_dot = QLabel("●")
+        self.live_dot.setStyleSheet("color: #3ddc84; font-size: 14px;")
+        head.addWidget(self.live_dot)
+        head.addStretch(1)
+        self.uptime = QLabel("uptime 0:00")
+        self.uptime.setProperty("class", "sub")
+        head.addWidget(self.uptime)
+        lay.addLayout(head)
+
+        row = QHBoxLayout()
+        row.setSpacing(26)
+        self.lbl_bots = self._stat("боты живы", "0 / 0")
+        self.lbl_tt = self._stat("tiktok", "0")
+        self.lbl_tr = self._stat("трейдинг", "0")
+        self.lbl_captcha = self._stat("капч решено", "0")
+        self.lbl_posts = self._stat("публикаций сегодня", "0")
+        for w in (self.lbl_bots, self.lbl_tt, self.lbl_tr,
+                  self.lbl_captcha, self.lbl_posts):
+            row.addWidget(w)
+        row.addStretch(1)
+        lay.addLayout(row)
+
+        self._timer = QTimer(self)
+        self._timer.timeout.connect(self.refresh)
+        self._timer.start(2000)
+        self.refresh()
+
+    def _stat(self, label: str, value: str) -> QFrame:
+        f = QFrame()
+        lay = QVBoxLayout(f)
+        lay.setContentsMargins(0, 0, 0, 0)
+        lay.setSpacing(2)
+        v = QLabel(value)
+        v.setStyleSheet(
+            f"font-size: 22px; font-weight: 800; color: {theme.ACCENT};")
+        l = QLabel(label)
+        l.setProperty("class", "sub")
+        lay.addWidget(v)
+        lay.addWidget(l)
+        f._val = v
+        return f
+
+    # ---------- data ----------
+
+    def _captcha_total(self) -> int:
+        f = app_dir() / "data" / "captcha_memory.json"
+        if not f.exists():
+            return 0
+        try:
+            data = json.loads(f.read_text("utf-8"))
+        except Exception:
+            return 0
+        total = 0
+        for strats in data.get("by_type", {}).values():
+            for st in strats.values():
+                total += st.get("wins", 0)
+        return total
+
+    def _posts_today(self) -> int:
+        data_dir = app_dir() / "data"
+        if not data_dir.exists():
+            return 0
+        today = time.strftime("%Y-%m-%d")
+        posts = 0
+        for f in data_dir.glob("tiktok_*.json"):
+            try:
+                st = json.loads(f.read_text("utf-8"))
+                if st.get("posted_date") == today:
+                    posts += int(st.get("posted_today", 0))
+            except Exception:
+                continue
+        return posts
+
+    def refresh(self) -> None:
+        bots = []
+        if self.manager is not None:
+            try:
+                bots = self.manager.list_bots()
+            except Exception:
+                bots = []
+        alive = sum(1 for b in bots if b.get("alive"))
+        tt = sum(1 for b in bots if b.get("kind") == "tiktok")
+        tr = sum(1 for b in bots if b.get("kind") == "trading")
+
+        self.lbl_bots._val.setText(f"{alive} / {len(bots)}")
+        self.lbl_tt._val.setText(str(tt))
+        self.lbl_tr._val.setText(str(tr))
+        self.lbl_captcha._val.setText(str(self._captcha_total()))
+        self.lbl_posts._val.setText(str(self._posts_today()))
+
+        up = int(time.time() - self._started)
+        h, m = up // 3600, (up % 3600) // 60
+        self.uptime.setText(f"uptime {h}:{m:02d}")
+        color = "#3ddc84" if alive and alive == len(bots) else (
+            "#ffb347" if alive else "#8a7fa8")
+        self.live_dot.setStyleSheet(f"color: {color}; font-size: 14px;")
+
+class MainPage(QWidget):
+    def __init__(self, manager=None):
+        super().__init__()
+        self.manager = manager
         outer = QVBoxLayout(self)
         outer.setContentsMargins(0, 0, 0, 0)
 
@@ -62,14 +178,16 @@ class MainPage(QWidget):
         desc.setProperty("class", "sub")
         lay.addWidget(desc)
 
-        # карточки-шаги
+        # живая сводка
+        self.status_card = FarmStatusCard(manager)
+        lay.addWidget(self.status_card)
+
         lay.addWidget(self._section("Как это работает — пошагово"))
         for i, (head, text) in enumerate(STEPS):
             card = self._card(head, text)
             lay.addWidget(card)
             self._fade_in(card, delay=60 * i)
 
-        # что делают кнопки
         lay.addSpacing(10)
         lay.addWidget(self._section("Что делает каждая кнопка"))
         for i, (name, text) in enumerate(BUTTONS):
@@ -77,21 +195,21 @@ class MainPage(QWidget):
             lay.addWidget(card)
             self._fade_in(card, delay=300 + 60 * i)
 
-        # финальная карточка
         lay.addSpacing(10)
         final = self._card(
             "Авто-восстановление",
             "Любая ошибка — даже микро — ловится, анализируется и "
             "исправляется без участия человека: ретраи с backoff, "
             "авто-перезапуск упавших потоков, обновление селекторов, "
-            "запоминание уроков. Сэм может просто смотреть «Экран».")
+            "само-решение капч с обучением, запоминание уроков. "
+            "Сэм может просто смотреть «Экран».")
         lay.addWidget(final)
         lay.addStretch(1)
 
     def _section(self, text: str) -> QLabel:
         lbl = QLabel(text)
         lbl.setStyleSheet(
-            f"font-size: 19px; font-weight: 700; color: {theme.TEXT};"
+            f"font-size: 19px; font-weight: 700; color: {theme.TEXT}; "
             f"margin-top: 8px;")
         return lbl
 
