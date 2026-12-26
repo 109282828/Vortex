@@ -7,7 +7,6 @@ from core.recovery import heal
 
 log = get_logger("vortex.selectors")
 
-# стартовые селекторы; всё, что не найдено — само-лечится
 DEFAULT_SELECTORS: dict[str, dict[str, list[str]]] = {
     "tiktok": {
         "search_input": [
@@ -58,6 +57,10 @@ DEFAULT_SELECTORS: dict[str, dict[str, list[str]]] = {
         "amount_input": [
             'input[name="amount"]', 'input[data-testid="amount"]',
             'input[placeholder*="сумма" i]'],
+        "topup_open": [
+            '[data-testid="topup-open"]', '[aria-label*="пополн" i]',
+            'button:has-text("+")', '[class*="topup" i]',
+            '[class*="deposit" i]'],
         "topup_btn": [
             'button:has-text("Пополнить")', '[data-testid="topup"]'],
         "expiry_btn": [
@@ -78,7 +81,6 @@ DEFAULT_SELECTORS: dict[str, dict[str, list[str]]] = {
 }
 
 class SelectorRegistry:
-    """Хранит селекторы, само-лечится: если не находит — ищет по эвристике."""
     def __init__(self, data_dir: Path):
         self.file = data_dir / "selectors.json"
         self.data_dir = data_dir
@@ -106,7 +108,7 @@ class SelectorRegistry:
     def add(self, domain: str, key: str, selector: str) -> None:
         arr = self.data.setdefault(domain, {}).setdefault(key, [])
         if selector and selector not in arr:
-            arr.insert(0, selector)          # новый — в начало
+            arr.insert(0, selector)
             self.data[domain][key] = arr[:8]
             self._save()
             self._healed[f"{domain}.{key}"] = selector
@@ -114,7 +116,6 @@ class SelectorRegistry:
             heal.learn(f"selector:{domain}.{key}", "not found", "auto-heal")
 
     async def find(self, page, domain: str, key: str, timeout: int = 8000):
-        """Пробует известные селекторы; если нет — эвристика и запись."""
         for s in self.list_for(domain, key):
             try:
                 el = await page.query_selector(s)
@@ -122,7 +123,6 @@ class SelectorRegistry:
                     return el
             except Exception:
                 continue
-        # эвристика по типу
         guess = await self._heuristic(page, domain, key)
         if guess:
             self.add(domain, key, guess)
@@ -135,7 +135,6 @@ class SelectorRegistry:
         return None
 
     async def _heuristic(self, page, domain: str, key: str) -> Optional[str]:
-        """Подбор по смыслу: текст, aria-label, role, data-testid."""
         hints = {
             "like_btn": ["like", "лайк", "heart"],
             "comment_btn": ["comment", "коммент"],
@@ -143,6 +142,7 @@ class SelectorRegistry:
             "post_btn": ["post", "публик", "опублик"],
             "continue_btn": ["continue", "продолж", "next"],
             "topup_btn": ["пополн", "topup", "deposit"],
+            "topup_open": ["пополн", "topup", "deposit", "+"],
             "buy_btn": ["куп", "buy", "up"],
             "sell_btn": ["прода", "sell", "down"],
             "close_ad": ["закры", "close", "skip"],
