@@ -13,6 +13,6 @@ imageio-ffmpeg==0.5.1
 pyinstaller==6.10.0
 pytest==8.3.3
 pytest-asyncio==0.24.0
-# optional voice clone:
+# heavy (auto-installed by bootstrap):
 # torch
-# TTS
+# TTS==0.22.0
