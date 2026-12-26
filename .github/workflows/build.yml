@@ -27,12 +27,23 @@ jobs:
           pyinstaller --noconfirm --onefile --windowed
           --name VortexBots --icon=VortexBots.ico
           --add-data "config/defaults.json;config"
+          --add-data "config;config"
           --collect-all PyQt6
           --collect-all tzdata
           --collect-all playwright
           --collect-all yt_dlp
           --collect-all moviepy
           --collect-all imageio_ffmpeg
+          --collect-all pyttsx3
+          --collect-all comtypes
+          --collect-all certifi
+          --collect-all requests
+          --collect-all psutil
+          --collect-all cryptography
+          --hidden-import PIL._tkinter_finder
+          --hidden-import zoneinfo
+          --hidden-import json
+          --hidden-import sqlite3
           main.py
       - name: release
         uses: softprops/action-gh-release@v2
