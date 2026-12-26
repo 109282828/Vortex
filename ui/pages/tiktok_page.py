@@ -1,6 +1,6 @@
 from __future__ import annotations
 from pathlib import Path
-from PyQt6.QtCore import Qt, pyqtSignal
+from PyQt6.QtCore import Qt, pyqtSignal, QThread
 from PyQt6.QtWidgets import (QWidget, QVBoxLayout, QHBoxLayout, QLabel,
                              QPushButton, QListWidget, QListWidgetItem,
                              QDialog, QFormLayout, QLineEdit, QComboBox,
@@ -100,14 +100,38 @@ class AddTikTokDialog(QDialog):
             },
         }
 
+class _AddWorker(QThread):
+    done = pyqtSignal(object)
+    fail = pyqtSignal(str)
+
+    def __init__(self, adder, login, password, meta, loop):
+        super().__init__()
+        self.adder = adder
+        self.login = login
+        self.password = password
+        self.meta = meta
+        self.loop = loop
+
+    def run(self):
+        import asyncio
+        try:
+            fut = asyncio.run_coroutine_threadsafe(
+                self.adder.add_account(self.login, self.password, self.meta),
+                self.loop)
+            self.done.emit(fut.result())
+        except Exception as e:
+            self.fail.emit(str(e))
+
 class TikTokPage(QWidget):
     account_added = pyqtSignal(dict)
     account_removed = pyqtSignal(str)
 
-    def __init__(self, store: TikTokAccountStore, adder=None):
+    def __init__(self, store: TikTokAccountStore, adder=None, loop=None):
         super().__init__()
         self.store = store
         self.adder = adder
+        self._loop = loop
+        self._worker = None
         outer = QVBoxLayout(self)
         outer.setContentsMargins(0, 0, 0, 0)
         outer.setSpacing(14)
@@ -152,12 +176,22 @@ class TikTokPage(QWidget):
             lay.setSpacing(3)
             top = QLabel(f"{acc.get('name') or acc['id']}  ·  "
                          f"{acc.get('topic', '')}")
-            top.setStyleSheet(f"font-size: 15px; font-weight: 700;")
+            top.setStyleSheet("font-size: 15px; font-weight: 700;")
             lay.addWidget(top)
             sub = QLabel(f"{acc['login']}  ·  "
                          f"{'прогрет' if acc.get('warmed') else 'прогрев'}")
             sub.setProperty("class", "sub")
             lay.addWidget(sub)
+
+            row = QHBoxLayout()
+            row.addStretch(1)
+            del_btn = QPushButton("Удалить")
+            del_btn.setProperty("class", "ghost")
+            del_btn.setCursor(Qt.CursorShape.PointingHandCursor)
+            del_btn.clicked.connect(
+                lambda _, aid=acc["id"]: self._remove(aid))
+            row.addWidget(del_btn)
+            lay.addLayout(row)
 
             item = QListWidgetItem()
             item.setSizeHint(card.sizeHint())
@@ -177,12 +211,24 @@ class TikTokPage(QWidget):
             QMessageBox.warning(self, "TikTok",
                                 "Аддер не подключён (нужен UI-рантайм).")
             return
-        import asyncio
-        try:
-            acc = asyncio.run(self.adder.add_account(
-                d["login"], d["password"], d["meta"]))
-        except Exception as e:
-            QMessageBox.warning(self, "TikTok", f"Не добавлено: {e}")
+        if self._loop is None:
+            QMessageBox.warning(self, "TikTok",
+                                "Loop не передан — добавление недоступно.")
             return
-        self.account_added.emit(acc)
+        self._worker = _AddWorker(self.adder, d["login"], d["password"],
+                                  d["meta"], self._loop)
+        self._worker.done.connect(
+            lambda a: (self.account_added.emit(a), self._refresh()))
+        self._worker.fail.connect(
+            lambda e: QMessageBox.warning(self, "TikTok",
+                                          f"Не добавлено: {e}"))
+        self._worker.start()
+
+    def _remove(self, account_id: str) -> None:
+        if QMessageBox.question(
+                self, "TikTok", "Удалить аккаунт?"
+        ) != QMessageBox.StandardButton.Yes:
+            return
+        self.store.remove(account_id)
+        self.account_removed.emit(account_id)
         self._refresh()
