@@ -1,0 +1,48 @@
+{
+  "tiktok": {
+    "max_accounts": 20,
+    "warmup_hours": 24,
+    "sleep_start_msk": "23:00",
+    "sleep_end_msk": "03:00",
+    "active_hours": 20,
+    "blocks": [
+      {"type": "search", "hours": 6},
+      {"type": "recs", "hours": 6},
+      {"type": "mixed", "hours": 6}
+    ],
+    "rest_minutes": [10, 20],
+    "session_minutes": [50, 70],
+    "posts_per_day": [4, 5],
+    "topics": ["lifestyle", "money", "fitness"]
+  },
+  "trading": {
+    "site": "https://bdclick.app/smart/DVW5JY",
+    "pair": "USD/JPY OTC",
+    "trade_pct": 0.25,
+    "expiry_seconds": 30,
+    "min_close_seconds": 29,
+    "demo_topup": 10000,
+    "max_accounts": 20
+  },
+  "anti": {
+    "pause_ms": [2000, 45000],
+    "bezier_steps": [18, 42],
+    "scroll_prob": 0.18,
+    "miss_click_prob": 0.03,
+    "fatigue_after_min": [40, 70]
+  },
+  "ui": {
+    "theme": "vortex-dark",
+    "accent": "#ff2fbf",
+    "accent2": "#7a3cff",
+    "anim_ms": 180,
+    "grid_max": 40
+  },
+  "runtime": {
+    "log_level": "INFO",
+    "log_rotate_mb": 10,
+    "auto_restart": true,
+    "restart_backoff_s": [3, 15],
+    "smoke_tests": true
+  }
+}
