@@ -6,6 +6,7 @@ from core.logger import get_logger
 from core.browser import BotBrowser
 from core.recovery import heal
 from core.selectors import SelectorRegistry
+from core.captcha import CaptchaSolver
 from core.stealth import (gauss_pause, human_click, human_move,
                           human_scroll, human_type, human_delay)
 from ui.pages.screen_page import bus as frame_bus
@@ -29,6 +30,7 @@ class TradingBot:
         self._stop = False
         self._last_trade_ts = 0.0
         self._where = f"trading:{account_id}"
+        self._captcha: Optional[CaptchaSolver] = None
 
     def _load_state(self) -> dict:
         if self.state_file.exists():
@@ -52,17 +54,29 @@ class TradingBot:
     async def run(self) -> None:
         await self.browser.start()
         await self._attach_stream()
+        self._captcha = CaptchaSolver(self.browser, self.state_dir,
+                                      ask_code=self.ask_code)
         log.info("[%s] trading bot up", self.account_id)
         try:
             await self._login_flow()
             while not self._stop:
                 try:
                     await self._recover()
+                    await self._guard_captcha()
                     await self._trade_tick()
                 except Exception as e:
                     await self._handle_error(e)
         finally:
             await self.browser.close()
+
+    async def _guard_captcha(self) -> None:
+        if self._captcha is None:
+            return
+        ok = await self._captcha.ensure_clear()
+        if not ok:
+            log.warning("[%s] captcha still blocking", self.account_id)
+            heal.learn(self._where, "captcha_block", "wait_auto")
+            await asyncio.sleep(gauss_pause(4000, 12000, 0.4))
 
     async def _recover(self) -> None:
         hint = heal.suggest(self._where)
@@ -87,6 +101,8 @@ class TradingBot:
                 await self.browser.close()
                 await self.browser.start()
                 await self._attach_stream()
+                self._captcha = CaptchaSolver(self.browser, self.state_dir,
+                                              ask_code=self.ask_code)
                 await self._login_flow()
             except Exception as e2:
                 log.error("[%s] rebuild failed: %s", self.account_id, e2)
@@ -120,6 +136,7 @@ class TradingBot:
         await page.goto(self.cfg["site"], wait_until="domcontentloaded",
                         timeout=60000)
         await asyncio.sleep(random.uniform(2.5, 5.0))
+        await self._guard_captcha()
         btn = await self._find("start_trade")
         if btn:
             await self._click_el(btn)
@@ -140,6 +157,7 @@ class TradingBot:
         if cont:
             await self._click_el(cont)
             await asyncio.sleep(random.uniform(1.5, 3.0))
+        await self._guard_captcha()
         if self.ask_code:
             code = await self.ask_code(
                 f"BinoDex код для {self.creds['email']}")
