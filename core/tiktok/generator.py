@@ -18,11 +18,13 @@ _FONTS = ["C:/Windows/Fonts/arialbd.ttf",
           "C:/Windows/Fonts/segoeuib.ttf",
           "C:/Windows/Fonts/impact.ttf"]
 
+
 def _font(size: int):
     for f in _FONTS:
         if Path(f).exists():
             return ImageFont.truetype(f, size)
     return ImageFont.load_default()
+
 
 def _gradient_bg(t: float, accent=(255, 47, 191),
                  accent2=(122, 60, 255)) -> Image.Image:
@@ -42,6 +44,7 @@ def _gradient_bg(t: float, accent=(255, 47, 191),
                         px[x + dx, y + dy] = (r, g, b)
     return img
 
+
 def _wrap(draw, text, font, max_w):
     words = text.split()
     lines, cur = [], ""
@@ -57,7 +60,9 @@ def _wrap(draw, text, font, max_w):
         lines.append(cur)
     return lines
 
-def _scene_clip(text: str, duration: float, idx: int, topic: str) -> ImageClip:
+
+def _scene_clip(text: str, duration: float, idx: int,
+                topic: str) -> ImageClip:
     base = _gradient_bg(idx * 0.6)
     d = ImageDraw.Draw(base)
     big, small = _font(84), _font(54)
@@ -70,9 +75,11 @@ def _scene_clip(text: str, duration: float, idx: int, topic: str) -> ImageClip:
         d.text((x, y), ln, font=big, fill=(255, 255, 255))
     sub = f"#{topic}"
     tw = d.textlength(sub, font=small)
-    d.text(((W - tw) / 2, H - 240), sub, font=small, fill=(255, 220, 250))
+    d.text(((W - tw) / 2, H - 240), sub, font=small,
+           fill=(255, 220, 250))
     base = base.filter(ImageFilter.GaussianBlur(0.4))
-    return ImageClip(base).set_duration(duration)
+    return ImageClip(base).set_duration(max(0.5, duration))
+
 
 class VideoGenerator:
     def __init__(self, cfg: dict, work_dir: Path):
@@ -87,7 +94,8 @@ class VideoGenerator:
         return await asyncio.to_thread(self._generate_sync,
                                        account_id, topic, trends)
 
-    def _best_audio_from_trends(self, trends: list[dict]) -> Optional[Path]:
+    def _best_audio_from_trends(self,
+                                trends: list[dict]) -> Optional[Path]:
         if not trends:
             return None
         best = sorted(trends, key=lambda t: (t.get("likes", 0),
@@ -95,7 +103,7 @@ class VideoGenerator:
                       reverse=True)[:5]
         for t in best:
             url = (t.get("src") or t.get("url") or "").strip()
-            if not url:
+            if not url or url.startswith("blob:"):
                 continue
             try:
                 audio = self._download_audio(url)
@@ -133,6 +141,12 @@ class VideoGenerator:
 
     def _generate_sync(self, account_id: str, topic: str,
                        trends: list[dict]) -> Optional[Path]:
+        vo_clip = None
+        banner_clip = None
+        main = None
+        pre = None
+        post = None
+        final = None
         try:
             best_ref = self._best_audio_from_trends(trends)
             uid = hashlib.sha256(
@@ -141,20 +155,28 @@ class VideoGenerator:
             run_dir = self.work_dir / uid
             run_dir.mkdir(parents=True, exist_ok=True)
 
-            beats = self._llm_beats(topic) or self._beats_from_trends(topic, trends)
+            beats = self._llm_beats(topic) or \
+                self._beats_from_trends(topic, trends)
+            if not beats:
+                log.error("[%s] no beats for video", account_id)
+                return None
             full_text = " ".join(beats)
 
             vo = run_dir / "voice.wav"
-            voice_path = self.voice.synth(
-                full_text, vo, rate=random.randint(165, 185),
-                speed=random.uniform(0.92, 1.08), ref=best_ref)
-            if not voice_path:
+            try:
+                voice_path = self.voice.synth(
+                    full_text, vo, rate=random.randint(165, 185),
+                    speed=random.uniform(0.92, 1.08), ref=best_ref)
+            except Exception as e:
+                log.error("[%s] voice synth: %s", account_id, e)
+                voice_path = None
+            if not voice_path or not Path(voice_path).exists():
                 log.error("[%s] voice synth failed", account_id)
                 return None
             vo_clip = AudioFileClip(str(voice_path))
-            total_dur = max(6.0, vo_clip.duration)
+            total_dur = max(6.0, vo_clip.duration or 6.0)
 
-            per = total_dur / len(beats)
+            per = max(0.5, total_dur / max(1, len(beats)))
             scene_clips = [_scene_clip(b, per, i, topic)
                            for i, b in enumerate(beats)]
             main = concatenate_videoclips(scene_clips, method="compose")
@@ -163,26 +185,40 @@ class VideoGenerator:
             banner_mp4 = run_dir / "banner.mp4"
             self._make_banner(topic, banner_mp4)
             from moviepy.editor import VideoFileClip
-            banner_clip = VideoFileClip(str(banner_mp4)).resize((W, H))
+            if banner_mp4.exists():
+                banner_clip = VideoFileClip(str(banner_mp4)).resize((W, H))
 
             mid = total_dur / 2
             pre = main.subclip(0, mid).without_audio().set_audio(
                 vo_clip.subclip(0, mid))
-            rest_start = min(mid, vo_clip.duration)
+            rest_start = min(mid, vo_clip.duration or total_dur)
             post = main.subclip(mid, total_dur).without_audio().set_audio(
-                vo_clip.subclip(rest_start, vo_clip.duration))
-            final = concatenate_videoclips(
-                [pre, banner_clip, post], method="compose")
+                vo_clip.subclip(rest_start, vo_clip.duration or total_dur))
+
+            if banner_clip is not None:
+                final = concatenate_videoclips(
+                    [pre, banner_clip, post], method="compose")
+            else:
+                final = concatenate_videoclips(
+                    [pre, post], method="compose")
 
             out = run_dir / f"video_{uid}.mp4"
             final.write_videofile(str(out), fps=FPS, codec="libx264",
-                                  audio_codec="aac", logger=None)
+                                  audio_codec="aac", logger=None,
+                                  threads=2)
             log.info("[%s] video built: %s (%.1fs)",
                      account_id, out.name, final.duration)
             return out
         except Exception as e:
             log.error("[%s] generate failed: %s", account_id, e)
             return None
+        finally:
+            for c in (final, post, pre, main, banner_clip, vo_clip):
+                if c is not None:
+                    try:
+                        c.close()
+                    except Exception:
+                        pass
 
     def _llm_beats(self, topic: str) -> Optional[list[str]]:
         if not self.llm.available():
@@ -190,14 +226,16 @@ class VideoGenerator:
         scenes = self.llm.scenes(topic, duration=15)
         if not scenes:
             return None
-        beats = [str(s.get("text") or "").strip() for s in scenes if s.get("text")]
+        beats = [str(s.get("text") or "").strip()
+                 for s in scenes if s.get("text")]
         beats = [b for b in beats if b]
         if not beats:
             return None
         log.info("[%s] LLM scenes: %d", "gen", len(beats))
         return beats
 
-    def _beats_from_trends(self, topic: str, trends: list[dict]) -> list[str]:
+    def _beats_from_trends(self, topic: str,
+                           trends: list[dict]) -> list[str]:
         hooks = [f"смотри, что делает {topic}",
                  f"это меняет всё про {topic}",
                  f"секрет {topic}, который скрывают",
@@ -238,10 +276,28 @@ class VideoGenerator:
         clip = VideoClip(frame, duration=dur)
         wav = self.work_dir / "banner_jingle.wav"
         if not wav.exists():
-            self.voice.synth("Vortex", wav, rate=160)
+            try:
+                self.voice.synth("Vortex", wav, rate=160)
+            except Exception as e:
+                log.warning("banner jingle: %s", e)
         if wav.exists():
-            clip = clip.set_audio(AudioFileClip(str(wav))
-                                  .subclip(0, min(dur, 1.2)))
-        clip.write_videofile(str(out_mp4), fps=FPS, codec="libx264",
-                             audio_codec="aac", logger=None)
+            try:
+                ac = AudioFileClip(str(wav))
+                seg = min(dur, ac.duration or 0.0, 1.2)
+                if seg > 0.1:
+                    clip = clip.set_audio(ac.subclip(0, seg))
+                else:
+                    ac.close()
+            except Exception as e:
+                log.warning("banner audio: %s", e)
+        try:
+            clip.write_videofile(str(out_mp4), fps=FPS,
+                                 codec="libx264",
+                                 audio_codec="aac", logger=None,
+                                 threads=2)
+        finally:
+            try:
+                clip.close()
+            except Exception:
+                pass
         return out_mp4
