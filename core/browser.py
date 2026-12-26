@@ -1,8 +1,9 @@
 from __future__ import annotations
-import asyncio, base64, hashlib, os, random, time
+import asyncio, hashlib, os
 from pathlib import Path
 from typing import Optional, Callable, Awaitable
-from playwright.async_api import async_playwright, BrowserContext, Page
+from playwright.async_api import async_playwright, \
+    BrowserContext, Page
 from config.store import app_dir, fingerprint
 from core.logger import get_logger
 from core.stealth import make_profile, stealth_script, Profile
@@ -21,8 +22,12 @@ EXEC_PATHS = {
         r"C:\Program Files (x86)\BraveSoftware\Brave-Browser\Application\brave.exe"],
 }
 
+CHROMIUM_FAMILY = {"chromium", "opera", "brave"}
+
+
 def _expand(p: str) -> str:
     return os.path.expandvars(p)
+
 
 def _find_exec(engine: str) -> Optional[str]:
     for p in EXEC_PATHS.get(engine, []):
@@ -30,6 +35,7 @@ def _find_exec(engine: str) -> Optional[str]:
         if Path(real).exists():
             return real
     return None
+
 
 class EnginePool:
     def __init__(self, engines: list[str] = None):
@@ -59,7 +65,9 @@ class EnginePool:
     def warmed(self) -> set[str]:
         return set(self._warmed)
 
+
 pool = EnginePool()
+
 
 class BotBrowser:
     def __init__(self, account_id: str, headless: bool = False,
@@ -69,19 +77,20 @@ class BotBrowser:
         self.headless = headless
         self.engine = engine or pool.next_engine()
         self.proxy = proxy
-        self.profile: Profile = make_profile(f"{account_id}:{self.engine}")
+        self.profile: Profile = make_profile(
+            f"{account_id}:{self.engine}")
         self._pw = None
-        self._browser = None
         self._context: Optional[BrowserContext] = None
         self.page: Optional[Page] = None
         self._cdp = None
-        self._on_frame: Optional[Callable[[str], Awaitable[None]]] = None
-        self._closed = False
+        self._on_frame: Optional[
+            Callable[[str], Awaitable[None]]] = None
 
     @property
     def profile_dir(self) -> Path:
         h = hashlib.sha256(
-            f"{self.account_id}:{self.engine}".encode()).hexdigest()[:12]
+            f"{self.account_id}:{self.engine}".encode()
+        ).hexdigest()[:12]
         p = app_dir() / "profiles" / self.engine / h
         p.mkdir(parents=True, exist_ok=True)
         return p
@@ -103,7 +112,8 @@ class BotBrowser:
         if eng == "chromium":
             kw.update(user_agent=self.profile.user_agent,
                       screen=self.profile.screen,
-                      timezone_id=self.profile.timezone, args=common_args)
+                      timezone_id=self.profile.timezone,
+                      args=common_args)
             return await pw.chromium.launch_persistent_context(
                 str(self.profile_dir), **kw)
         if eng == "firefox":
@@ -118,18 +128,20 @@ class BotBrowser:
                 str(self.profile_dir), **kw)
         exe = _find_exec(eng)
         if not exe:
-            log.warning("[%s] %s not found, fallback → chromium",
-                        self.account_id, eng)
+            log.warning(
+                "[%s] %s not found, fallback → chromium",
+                self.account_id, eng)
             self.engine = "chromium"
             kw.update(user_agent=self.profile.user_agent,
                       screen=self.profile.screen,
-                      timezone_id=self.profile.timezone, args=common_args)
+                      timezone_id=self.profile.timezone,
+                      args=common_args)
             return await pw.chromium.launch_persistent_context(
                 str(self.profile_dir), **kw)
         kw.update(user_agent=self.profile.user_agent,
                   screen=self.profile.screen,
-                  timezone_id=self.profile.timezone, args=common_args,
-                  executable_path=exe)
+                  timezone_id=self.profile.timezone,
+                  args=common_args, executable_path=exe)
         return await pw.chromium.launch_persistent_context(
             str(self.profile_dir), **kw)
 
@@ -137,22 +149,31 @@ class BotBrowser:
         self._pw = await async_playwright().start()
         fp = fingerprint(self.account_id)
         log.info("[%s] engine=%s device=%s",
-                 self.account_id, self.engine, fp["device_name"])
+                 self.account_id, self.engine,
+                 fp["device_name"])
         self._context = await self._launch()
-        await self._context.add_init_script(stealth_script(self.profile))
-        self._browser = self._context.browser
-        self.page = self._context.pages[0] if self._context.pages else \
-            await self._context.new_page()
+        await self._context.add_init_script(
+            stealth_script(self.profile))
+        self.page = self._context.pages[0] \
+            if self._context.pages \
+            else await self._context.new_page()
         pool.mark_warm(self.engine)
-        log.info("[%s] browser started (%s)", self.account_id, self.engine)
+        log.info("[%s] browser started (%s)",
+                 self.account_id, self.engine)
 
-    async def attach_screencast(self, cb: Callable[[str], Awaitable[None]],
-                                quality: int = 55, fps: int = 8) -> None:
+    async def attach_screencast(
+            self, cb: Callable[[str], Awaitable[None]],
+            quality: int = 55, fps: int = 8) -> None:
         if not self.page:
             raise RuntimeError("page not ready")
+        if self.engine not in CHROMIUM_FAMILY:
+            log.info("[%s] screencast not supported on %s",
+                     self.account_id, self.engine)
+            return
         self._on_frame = cb
         try:
-            self._cdp = await self._context.new_cdp_session(self.page)
+            self._cdp = await self._context.new_cdp_session(
+                self.page)
             await self._cdp.send("Page.startScreencast", {
                 "format": "jpeg", "quality": quality,
                 "maxWidth": self.profile.viewport["width"],
@@ -168,17 +189,18 @@ class BotBrowser:
             log.warning("[%s] screencast unavailable on %s: %s",
                         self.account_id, self.engine, e)
 
-    async def goto(self, url: str, wait: str = "domcontentloaded",
+    async def goto(self, url: str,
+                   wait: str = "domcontentloaded",
                    timeout: int = 45000) -> None:
         assert self.page
-        await self.page.goto(url, wait_until=wait, timeout=timeout)
+        await self.page.goto(url, wait_until=wait,
+                             timeout=timeout)
 
     async def shot_png(self) -> bytes:
         assert self.page
         return await self.page.screenshot(type="png")
 
     async def close(self) -> None:
-        self._closed = True
         try:
             if self._cdp:
                 try:
@@ -187,15 +209,18 @@ class BotBrowser:
                     pass
                 await self._cdp.detach()
         except Exception as e:
-            log.warning("[%s] cdp detach: %s", self.account_id, e)
+            log.warning("[%s] cdp detach: %s",
+                        self.account_id, e)
         try:
             if self._context:
                 await self._context.close()
         except Exception as e:
-            log.warning("[%s] ctx close: %s", self.account_id, e)
+            log.warning("[%s] ctx close: %s",
+                        self.account_id, e)
         try:
             if self._pw:
                 await self._pw.stop()
         except Exception:
             pass
-        log.info("[%s] browser closed (%s)", self.account_id, self.engine)
+        log.info("[%s] browser closed (%s)",
+                 self.account_id, self.engine)
