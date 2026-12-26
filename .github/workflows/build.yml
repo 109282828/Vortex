@@ -59,6 +59,9 @@ jobs:
           --hidden-import core.agent.agent
           --hidden-import core.security
           --hidden-import core.security.guard
+          --hidden-import core.humanizer
+          --hidden-import core.mind
+          --hidden-import core.dream
           main.py
       - name: release
         uses: softprops/action-gh-release@v2
