@@ -130,6 +130,16 @@ class VortexApp:
                     log.error("bootstrap failed: %s", e)
             self.shell.set_status("warming engines…")
             warm_all_threadsafe(self.loop)
+            try:
+                from core.llm import LLM
+                llm = LLM(self.cfg.get("llm") or {})
+                if not llm.available():
+                    llm.ensure_installed()
+                    llm.ensure_model()
+                if llm.available():
+                    log.info("[bootstrap] LLM ready: %s", llm.provider[2])
+            except Exception as e:
+                log.warning("[bootstrap] LLM: %s", e)
             self._autostart_if_ready()
 
         threading.Thread(target=worker, daemon=True).start()
@@ -150,13 +160,12 @@ class VortexApp:
             self.manager.unregister(bid)
 
         ask = make_ask_code(self.loop)
-        cap = self.cfg.get("captcha", {})
 
         for acc in self.tt_store.accounts:
             engine = pick_engine(f"tiktok:{acc['id']}")
             browser = BotBrowser(acc["id"], headless=False, engine=engine)
             bot = TikTokBot(acc["id"], self.cfg["tiktok"], browser,
-                            DATA_DIR, ask_code=ask, captcha_cfg=cap,
+                            DATA_DIR, ask_code=ask,
                             selectors=self.selectors)
             bot._gen = self.generator
             self.manager.register(BotTask(
@@ -170,7 +179,7 @@ class VortexApp:
                      "password": acc.get("password", "")}
             bot = TradingBot(acc["id"], self.cfg["trading"], browser,
                              DATA_DIR, creds, ask_code=ask,
-                             selectors=self.selectors, captcha_cfg=cap)
+                             selectors=self.selectors)
             self.manager.register(BotTask(
                 f"trading:{acc['id']}", "trading",
                 self._asyncio_runner(bot)))
