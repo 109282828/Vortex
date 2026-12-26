@@ -6,7 +6,6 @@ from core.logger import get_logger
 from core.recovery import heal
 from core.stealth import human_click, human_move, human_type, \
     gauss_pause, human_delay
-from core.captcha_external import ExternalSolver
 
 log = get_logger("vortex.captcha")
 
@@ -52,6 +51,8 @@ class CaptchaDetector:
 
 
 class CaptchaMemory:
+    """Локальная память: какая стратегия для какого типа капчи
+    чаще выигрывает. Учится сама, без внешних API."""
     def __init__(self, state_dir: Path):
         self.file = state_dir / "captcha_memory.json"
         self.state_dir = state_dir
@@ -103,8 +104,7 @@ class CaptchaMemory:
 
 class CaptchaSolver:
     def __init__(self, browser, state_dir: Path,
-                 ask_code: Optional[Callable[[str], Awaitable[str]]] = None,
-                 external: Optional[ExternalSolver] = None):
+                 ask_code: Optional[Callable[[str], Awaitable[str]]] = None):
         self.browser = browser
         self.page = browser.page
         self.memory = CaptchaMemory(state_dir)
@@ -112,7 +112,6 @@ class CaptchaSolver:
         self.ask_code = ask_code
         self._where = "captcha"
         self._last_strategy = "?"
-        self._external = external
 
     async def ensure_clear(self, max_rounds: int = 4) -> bool:
         for rnd in range(max_rounds):
@@ -151,8 +150,6 @@ class CaptchaSolver:
                     ok = await self._solve_grid()
                 elif strat == "wait_auto":
                     ok = await self._wait_auto()
-                elif strat == "external":
-                    ok = await self._solve_external(kind)
                 elif strat == "ask_user":
                     ok = await self._solve_ask()
                 else:
@@ -177,14 +174,9 @@ class CaptchaSolver:
         if best and best in base:
             base.remove(best)
             base.insert(0, best)
-        if self._external and self._external.enabled and \
-                "external" not in base:
-            base.append("external")
         if self.ask_code and "ask_user" not in base:
             base.append("ask_user")
         return base
-
-    # ---------- локальные стратегии ----------
 
     async def _solve_checkbox(self) -> bool:
         for f in self.page.frames:
@@ -319,17 +311,8 @@ class CaptchaSolver:
                 return True
         return False
 
-    async def _solve_external(self, kind: str) -> bool:
-        if not self._external or not self._external.enabled:
-            return False
-        try:
-            ok = await self._external.solve(self.page, kind)
-            return bool(ok)
-        except Exception as e:
-            log.warning("external captcha failed: %s", e)
-            return False
-
     async def _solve_ask(self) -> bool:
+        """Ручной ввод через окно в UI (без API, без ключей)."""
         if not self.ask_code:
             return False
         try:
@@ -337,7 +320,6 @@ class CaptchaSolver:
                 "Капча: введи решение (текст/код) вручную")
             if not code or not code.strip():
                 return False
-            # пробуем вставить в первое видимое поле ввода
             for sel in ['input[type="text"]', 'input:not([type])',
                         'textarea', 'input[placeholder*="код" i]']:
                 el = await self.page.query_selector(sel)
