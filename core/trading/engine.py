@@ -296,6 +296,7 @@ class TradingBot:
             pass
 
     async def _detect_direction(self) -> Optional[str]:
+        """Читает canvas-график. Если данных нет — ждём и повторяем, без random."""
         page = self.browser.page
         try:
             data = await page.evaluate("""() => {
@@ -324,6 +325,13 @@ class TradingBot:
                 return {up, down};
             }""")
             if not data:
+                log.warning("[%s] canvas not found — reload + retry",
+                            self.account_id)
+                heal.learn(self._where, "canvas_missing", "reload_page")
+                await asyncio.sleep(random.uniform(2.0, 4.0))
+                return None
+            if data["up"] == 0 and data["down"] == 0:
+                log.info("[%s] chart empty — ждём", self.account_id)
                 return None
             if data["up"] > data["down"] * 1.15:
                 return "buy"
@@ -331,8 +339,8 @@ class TradingBot:
                 return "sell"
             return None
         except Exception as e:
-            self._learn("direction", str(e), "fallback random")
-            return random.choice(["buy", "sell"])
+            self._learn("direction", str(e), "retry")
+            return None
 
     async def _open_trade(self, direction: str) -> None:
         key = "buy_btn" if direction == "buy" else "sell_btn"
