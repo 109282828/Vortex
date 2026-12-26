@@ -6,7 +6,6 @@ from core.logger import get_logger
 from core.browser import BotBrowser
 from core.recovery import heal
 from core.captcha import CaptchaSolver
-from core.captcha_external import ExternalSolver
 from core.selectors import SelectorRegistry
 from core.selector_sync import SelectorSync, default_bundles
 from core.stealth import (gauss_pause, human_click, human_move,
@@ -19,7 +18,7 @@ log = get_logger("vortex.tiktok")
 
 class TikTokBot:
     def __init__(self, account_id: str, cfg: dict, browser: BotBrowser,
-                 state_dir: Path, ask_code=None, captcha_cfg=None,
+                 state_dir: Path, ask_code=None,
                  selectors: Optional[SelectorRegistry] = None):
         self.account_id = account_id
         self.cfg = cfg
@@ -34,7 +33,6 @@ class TikTokBot:
         self._where = f"tiktok:{account_id}"
         self._captcha: Optional[CaptchaSolver] = None
         self._ask_code = ask_code
-        self._captcha_cfg = captcha_cfg or {}
 
     def _load_state(self) -> dict:
         if self.state_file.exists():
@@ -57,17 +55,8 @@ class TikTokBot:
         self._stop = True
 
     def _make_captcha(self) -> CaptchaSolver:
-        ext = None
-        ccfg = self._captcha_cfg
-        if ccfg.get("enabled") and ccfg.get("api_key"):
-            solver = ExternalSolver(
-                provider=ccfg.get("provider", "2captcha"),
-                api_key=ccfg.get("api_key", ""),
-                timeout=int(ccfg.get("timeout_s", 180)))
-            ext = solver.solve
         return CaptchaSolver(self.browser, self.state_dir,
-                             ask_code=self._ask_code,
-                             external_solver=ext)
+                             ask_code=self._ask_code)
 
     def _preload_selectors(self, domain: str) -> None:
         bundles = default_bundles().get(domain, {})
