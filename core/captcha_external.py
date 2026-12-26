@@ -33,8 +33,46 @@ class ExternalSolver:
 
         return await loop.run_in_executor(None, _call)
 
+    async def get_balance(self) -> Optional[float]:
+        """Баланс аккаунта. 2captcha: getbalance; anti-captcha: getBalance."""
+        if not self.enabled:
+            return None
+        try:
+            if self.provider == "2captcha":
+                r = await self._http(
+                    "GET", "/res.php",
+                    params={"key": self.api_key, "action": "getbalance",
+                            "json": 1})
+                data = r.json()
+                if data.get("status") == 1:
+                    return float(data.get("request", 0))
+                log.warning("balance: %s", data)
+                return None
+            else:
+                r = await self._http(
+                    "POST", "/getBalance",
+                    json={"clientKey": self.api_key})
+                data = r.json()
+                if data.get("errorId"):
+                    log.warning("balance: %s", data)
+                    return None
+                return float(data.get("balance", 0))
+        except Exception as e:
+            log.error("get_balance: %s", e)
+            return None
+
+    async def check_key(self) -> dict:
+        """Проверка ключа + баланс. Возвращает {ok, balance, error}."""
+        if not self.api_key:
+            return {"ok": False, "balance": None,
+                    "error": "ключ не задан"}
+        bal = await self.get_balance()
+        if bal is None:
+            return {"ok": False, "balance": None,
+                    "error": "ключ не принят или сеть недоступна"}
+        return {"ok": True, "balance": bal, "error": ""}
+
     async def _wait_result(self, task_id: str) -> Optional[str]:
-        """Поллинг результата до таймаута."""
         deadline = time.time() + self.timeout
         delay = 5
         while time.time() < deadline:
@@ -54,9 +92,9 @@ class ExternalSolver:
                               "taskId": task_id})
                     data = r.json()
                     if data.get("status") == "ready":
-                        return data.get("solution", {}).get("gRecaptchaResponse") \
-                            or data.get("solution", {}).get("token") \
-                            or data.get("solution", {}).get("text")
+                        sol = data.get("solution", {})
+                        return sol.get("gRecaptchaResponse") or \
+                            sol.get("token") or sol.get("text")
                 await asyncio.sleep(delay)
                 delay = min(15, delay + 2)
             except Exception as e:
@@ -103,7 +141,7 @@ class ExternalSolver:
             heal.learn("captcha.external", str(e), "fallback_local")
             return None
 
-    # ---------- тип: картинка (текст/сетка) ----------
+    # ---------- тип: картинка ----------
 
     async def solve_image(self, image_bytes: bytes,
                           hint: str = "") -> Optional[str]:
@@ -137,11 +175,9 @@ class ExternalSolver:
     # ---------- вызов из CaptchaSolver ----------
 
     async def solve(self, page, kind: str) -> bool:
-        """Пробует решить через внешний сервис; возвращает True при успехе."""
         if not self.enabled:
             return False
         try:
-            # 1. iframe-капчи
             sitekey = await self._find_sitekey(page)
             if sitekey and kind in ("checkbox", "recaptcha"):
                 token = await self.solve_site_token(
@@ -150,7 +186,6 @@ class ExternalSolver:
                     await self._inject_token(page, token)
                     await asyncio.sleep(1.5)
                     return True
-            # 2. hCaptcha
             sitekey_h = await self._find_sitekey(page, "hcaptcha")
             if sitekey_h:
                 token = await self.solve_site_token(
@@ -158,7 +193,6 @@ class ExternalSolver:
                 if token:
                     await self._inject_token(page, token, "hcaptcha")
                     return True
-            # 3. картинка
             img = await self._find_captcha_image(page)
             if img:
                 result = await self.solve_image(img)
