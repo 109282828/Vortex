@@ -44,5 +44,14 @@
     "auto_restart": true,
     "restart_backoff_s": [3, 15],
     "smoke_tests": true
+  },
+  "voice": {
+    "use_xtts": false,
+    "speaker_wav": "",
+    "language": "ru"
+  },
+  "llm": {
+    "ollama_url": "",
+    "model": ""
   }
 }
