@@ -46,12 +46,12 @@
     "smoke_tests": true
   },
   "voice": {
-    "use_xtts": false,
+    "use_xtts": true,
     "speaker_wav": "",
     "language": "ru"
   },
   "llm": {
-    "ollama_url": "",
+    "ollama_url": "http://localhost:11434",
     "model": ""
   }
 }
