@@ -25,7 +25,9 @@ from core.browser import BotBrowser
 from core.browser_selector import pick_engine
 from core.selectors import SelectorRegistry
 from core.selfcheck import selfcheck
+from core.memory import get_memory
 from core.planner import planner
+from ui.pages.screen_page import bus as frame_bus
 
 log = get_logger("vortex.main")
 
@@ -87,6 +89,8 @@ class VortexApp:
         set_level(self.cfg["runtime"]["log_level"])
         self._autostarted = False
 
+        self.mem = get_memory()
+
         self.loop = asyncio.new_event_loop()
         self.loop_thread = threading.Thread(
             target=_run_loop, args=(self.loop,), daemon=True)
@@ -102,7 +106,6 @@ class VortexApp:
         self.shell = Shell()
         self.bridge = self.shell.bridge
 
-        # web → python
         self.bridge.startRequested.connect(self.start_all)
         self.bridge.stopRequested.connect(self.stop_all)
         self.bridge.restartRequested.connect(self.restart_all)
@@ -115,7 +118,9 @@ class VortexApp:
         self.bridge.accountsGetRequested.connect(
             self._send_accounts)
 
-        # лог → web (последние строки)
+        frame_bus.frame.connect(
+            lambda bid, b64: self.bridge.frameReady.emit(bid, b64))
+
         self._log_buf: list[str] = []
         self._log_path = DATA_DIR.parent / "logs" / "vortex.log"
         self._last_log_size = 0
@@ -132,8 +137,6 @@ class VortexApp:
         self.shell.show()
         log.info("vortex started, data=%s", DATA_DIR)
         self._run_bootstrap_async()
-
-    # ---------- bootstrap ----------
 
     def _run_bootstrap_async(self) -> None:
         def worker():
@@ -174,8 +177,6 @@ class VortexApp:
         self._autostarted = True
         self.shell.set_status("autostart: starting bots…")
         self.start_all()
-
-    # ---------- bridge handlers ----------
 
     def _send_accounts(self) -> None:
         payload = {
@@ -229,8 +230,7 @@ class VortexApp:
                     f"tiktok added: {acc['id']}")
             except Exception as e:
                 log.error("add tiktok: %s", e)
-                self.shell.set_status(
-                    f"tiktok error: {e}")
+                self.shell.set_status(f"tiktok error: {e}")
         threading.Thread(target=run, daemon=True).start()
 
     def _add_trading(self, email: str) -> None:
@@ -255,8 +255,6 @@ class VortexApp:
             self._rebuild_bots()
         except Exception as e:
             log.error("remove account: %s", e)
-
-    # ---------- bots ----------
 
     def _rebuild_bots(self) -> None:
         for bid in list(self.manager.list_bots()):
@@ -310,8 +308,7 @@ class VortexApp:
         payload = []
         for b in bots:
             task = self.manager._tasks.get(b["bot_id"])
-            engine = getattr(task, "engine", "") if task \
-                else ""
+            engine = getattr(task, "engine", "") if task else ""
             payload.append({
                 "id": b["bot_id"], "kind": b["kind"],
                 "alive": b.get("alive", False),
@@ -407,6 +404,10 @@ class VortexApp:
             self.manager.stop_all()
         except Exception as e:
             log.warning("stop_all: %s", e)
+        try:
+            self.mem.close()
+        except Exception:
+            pass
         try:
             self.loop.call_soon_threadsafe(self.loop.stop)
         except Exception:
