@@ -1,0 +1,103 @@
+<!doctype html>
+<html lang="ru">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>Vortex 3D</title>
+  <link rel="stylesheet" href="style.css" />
+  <script src="https://cdn.jsdelivr.net/npm/three@0.158.0/build/three.min.js"></script>
+  <script src="qrc:///qtwebchannel/qwebchannel.js"></script>
+</head>
+<body>
+  <div id="bg"></div>
+  <canvas id="scene"></canvas>
+
+  <header id="topbar">
+    <div class="brand">
+      <div class="logo">VORTEX</div>
+      <div class="sub">bot farm · 3D</div>
+    </div>
+    <div class="kpis" id="kpis"></div>
+    <div class="controls">
+      <button id="btn-restart" class="btn ghost">Перезапуск</button>
+      <button id="btn-stop" class="btn danger">Стоп</button>
+      <button id="btn-start" class="btn primary">Старт</button>
+    </div>
+  </header>
+
+  <aside id="sidebar">
+    <nav id="nav"></nav>
+    <div class="status" id="status">idle</div>
+  </aside>
+
+  <main id="content">
+    <section id="page-main" class="page active">
+      <div class="hero">
+        <h1>Ферма</h1>
+        <p class="hero-sub">Живая 3D-сцена. Кубы — боты. Цвет — статус. Клик — фокус.</p>
+      </div>
+      <div class="panel log-panel">
+        <div class="panel-title">События</div>
+        <div id="log" class="log"></div>
+      </div>
+    </section>
+
+    <section id="page-tiktok" class="page">
+      <div class="panel form-panel">
+        <div class="panel-title">TikTok аккаунты</div>
+        <div class="form">
+          <input id="tt-login" placeholder="email / username" />
+          <input id="tt-pass" type="password" placeholder="пароль" />
+          <button id="tt-add" class="btn primary">Добавить</button>
+        </div>
+        <div class="hint">Тема определяется автоматически. Прогрев 24 ч, потом бот сам ищет тренды и публикует.</div>
+        <div id="tt-list" class="list"></div>
+      </div>
+    </section>
+
+    <section id="page-chart" class="page">
+      <div class="panel form-panel">
+        <div class="panel-title">BinoDex аккаунты</div>
+        <div class="form">
+          <input id="tr-email" placeholder="email" />
+          <button id="tr-add" class="btn primary">Добавить</button>
+        </div>
+        <div class="hint">Пароль не нужен. Код — только если сайт попросит. Дальше бот сам торгует.</div>
+        <div id="tr-list" class="list"></div>
+      </div>
+    </section>
+
+    <section id="page-screen" class="page">
+      <div class="panel">
+        <div class="panel-title">Экран</div>
+        <div id="screen-grid" class="screen-grid"></div>
+      </div>
+    </section>
+
+    <section id="page-settings" class="page">
+      <div class="panel">
+        <div class="panel-title">Настройки</div>
+        <div class="hint">Всё уже настроено под авто-режим. Меняй только если реально надо.</div>
+        <textarea id="cfg-json" spellcheck="false"></textarea>
+        <div class="row">
+          <button id="cfg-save" class="btn primary">Сохранить</button>
+        </div>
+      </div>
+    </section>
+  </main>
+
+  <div id="modal-code" class="modal hidden">
+    <div class="modal-card">
+      <div class="modal-title">Код подтверждения</div>
+      <div id="modal-prompt" class="modal-sub"></div>
+      <input id="modal-input" autocomplete="one-time-code" />
+      <div class="row">
+        <button id="modal-cancel" class="btn ghost">Отмена</button>
+        <button id="modal-ok" class="btn primary">ОК</button>
+      </div>
+    </div>
+  </div>
+
+  <script src="app.js"></script>
+</body>
+</html>
