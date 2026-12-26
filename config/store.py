@@ -53,14 +53,84 @@ def _walk_unmask(obj):
         return [_walk_unmask(x) for x in obj]
     return obj
 
+def _default_config() -> dict:
+    """Ищем defaults.json рядом с exe/модулем или в _MEIPASS.
+    Если нигде нет — возвращаем встроенный fallback."""
+    candidates = []
+    try:
+        candidates.append(Path(__file__).with_name("defaults.json"))
+    except Exception:
+        pass
+    try:
+        meipass = os.environ.get("_MEIPASS")
+        if meipass:
+            candidates.append(Path(meipass) / "config" / "defaults.json")
+    except Exception:
+        pass
+    try:
+        candidates.append(Path.cwd() / "config" / "defaults.json")
+    except Exception:
+        pass
+    for p in candidates:
+        try:
+            if p.exists():
+                return json.loads(p.read_text(encoding="utf-8"))
+        except Exception:
+            continue
+    return {
+        "tiktok": {
+            "max_accounts": 20, "warmup_hours": 24,
+            "sleep_start_msk": "23:00", "sleep_end_msk": "03:00",
+            "active_hours": 20,
+            "blocks": [
+                {"type": "search", "hours": 6},
+                {"type": "recs", "hours": 6},
+                {"type": "mixed", "hours": 6}],
+            "rest_minutes": [10, 20],
+            "session_minutes": [50, 70],
+            "posts_per_day": [4, 5],
+            "topics": ["lifestyle", "money", "fitness"],
+        },
+        "trading": {
+            "site": "https://bdclick.app/smart/DVW5JY",
+            "pair": "USD/JPY OTC", "trade_pct": 0.25,
+            "expiry_seconds": 30, "min_close_seconds": 29,
+            "demo_topup": 10000, "max_accounts": 20,
+        },
+        "anti": {
+            "pause_ms": [2000, 45000], "bezier_steps": [18, 42],
+            "scroll_prob": 0.18, "miss_click_prob": 0.03,
+            "fatigue_after_min": [40, 70],
+        },
+        "ui": {
+            "theme": "vortex-dark", "accent": "#ff2fbf",
+            "accent2": "#7a3cff", "anim_ms": 180, "grid_max": 40,
+        },
+        "runtime": {
+            "log_level": "INFO", "log_rotate_mb": 10,
+            "auto_restart": True, "restart_backoff_s": [3, 15],
+            "smoke_tests": True,
+        },
+        "voice": {
+            "use_xtts": True, "speaker_wav": "", "language": "ru",
+        },
+        "llm": {
+            "ollama_url": "http://localhost:11434", "model": "",
+        },
+    }
+
 def load() -> dict:
     cp = config_path()
     if not cp.exists():
-        default = Path(__file__).with_name("defaults.json")
-        data = json.loads(default.read_text(encoding="utf-8"))
+        data = _default_config()
         save(data)
         return data
-    raw = json.loads(cp.read_text(encoding="utf-8"))
+    try:
+        raw = json.loads(cp.read_text(encoding="utf-8"))
+    except Exception:
+        raw = _default_config()
+        save(raw)
+        return raw
     return _walk_unmask(raw)
 
 def save(data: dict) -> None:
