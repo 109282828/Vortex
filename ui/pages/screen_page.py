@@ -10,18 +10,19 @@ from ui import theme
 MAX_TILES = 40
 
 class FrameBus(QObject):
-    """Шина кадров: бот шлёт base64-JPEG → UI обновляет плитку."""
-    frame = pyqtSignal(str, str)   # (bot_id, base64_jpeg)
+    frame = pyqtSignal(str, str)
 
 bus = FrameBus()
 
 class ScreenTile(QFrame):
     clicked = pyqtSignal(str)
 
-    def __init__(self, bot_id: str, kind: str, title: str):
+    def __init__(self, bot_id: str, kind: str, title: str,
+                 engine: str = ""):
         super().__init__()
         self.bot_id = bot_id
         self.kind = kind
+        self.engine = engine
         self.setProperty("class", "card")
         self.setCursor(Qt.CursorShape.PointingHandCursor)
         self.setMinimumSize(280, 200)
@@ -33,7 +34,10 @@ class ScreenTile(QFrame):
         lay.setSpacing(6)
 
         top = QHBoxLayout()
-        badge = QLabel(kind.upper())
+        label = kind.upper()
+        if engine:
+            label = f"{label} · {engine.upper()}"
+        badge = QLabel(label)
         badge.setStyleSheet(
             f"font-size: 10px; font-weight: 800; letter-spacing: 1px; "
             f"color: {theme.ACCENT};")
@@ -92,7 +96,6 @@ class ScreenPage(QWidget):
         self.stack = QStackedLayout(self)
         self.stack.setStackingMode(QStackedLayout.StackingMode.StackOne)
 
-        # --- сетка ---
         grid_host = QWidget()
         gv = QVBoxLayout(grid_host)
         gv.setContentsMargins(0, 0, 0, 0)
@@ -111,7 +114,7 @@ class ScreenPage(QWidget):
         hint = QLabel(
             "Живая трансляция каждого бота — реальный поток кадров, "
             "не скриншоты. Клик по окну — на весь экран. До 40 окон: "
-            "20 TikTok + 20 трейдинг.")
+            "20 TikTok + 20 трейдинг. В бейдже — движок браузера.")
         hint.setProperty("class", "sub")
         hint.setWordWrap(True)
         gv.addWidget(hint)
@@ -129,10 +132,8 @@ class ScreenPage(QWidget):
         self.grid.setAlignment(Qt.AlignmentFlag.AlignTop)
         self.stack.addWidget(grid_host)
 
-        # --- фуллскрин-оверлей ---
         self.full = QFrame()
-        self.full.setStyleSheet(
-            f"background: {theme.BG};")
+        self.full.setStyleSheet(f"background: {theme.BG};")
         fl = QVBoxLayout(self.full)
         fl.setContentsMargins(16, 16, 16, 16)
         fl.setSpacing(10)
@@ -165,10 +166,7 @@ class ScreenPage(QWidget):
         self._poll.timeout.connect(self._tick_full)
         self._poll.start(80)
 
-    # ---------- tiles ----------
-
     def set_bots(self, bots: list[dict]) -> None:
-        """bots: [{'id':..., 'kind':'tiktok'|'trading', 'title':...}]"""
         wanted = {b["id"]: b for b in bots[:MAX_TILES]}
 
         for bid in list(self.tiles.keys()):
@@ -179,10 +177,11 @@ class ScreenPage(QWidget):
 
         for i, (bid, meta) in enumerate(wanted.items()):
             if bid not in self.tiles:
-                tile = ScreenTile(bid, meta["kind"], meta.get("title", bid))
+                tile = ScreenTile(bid, meta["kind"],
+                                  meta.get("title", bid),
+                                  meta.get("engine", ""))
                 tile.clicked.connect(self._enter_full)
                 self.tiles[bid] = tile
-                self.grid.addWidget(tile, i // 4, i % 4)
 
         for i, bid in enumerate(wanted.keys()):
             self.grid.addWidget(self.tiles[bid], i // 4, i % 4)
@@ -194,14 +193,15 @@ class ScreenPage(QWidget):
         if tile:
             tile.on_frame(b64)
 
-    # ---------- fullscreen ----------
-
     def _enter_full(self, bot_id: str) -> None:
         tile = self.tiles.get(bot_id)
         if not tile:
             return
         self._full_id = bot_id
-        self.full_title.setText(tile.bot_id)
+        label = tile.bot_id
+        if tile.engine:
+            label = f"{label}  ·  {tile.engine}"
+        self.full_title.setText(label)
         self.full_view.clear()
         self.full_view.setText("waiting for stream…")
         self.stack.setCurrentIndex(1)
