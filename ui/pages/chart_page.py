@@ -131,6 +131,13 @@ class ChartPage(QWidget):
             toggle.clicked.connect(
                 lambda _, aid=acc["id"]: self._toggle_mode(aid))
             row.addWidget(toggle)
+
+            del_btn = QPushButton("Удалить")
+            del_btn.setProperty("class", "ghost")
+            del_btn.setCursor(Qt.CursorShape.PointingHandCursor)
+            del_btn.clicked.connect(
+                lambda _, aid=acc["id"]: self._remove(aid))
+            row.addWidget(del_btn)
             lay.addLayout(row)
 
             item = QListWidgetItem()
@@ -160,4 +167,12 @@ class ChartPage(QWidget):
         if not acc:
             return
         self.store.set_demo(account_id, not acc.get("demo", True))
+        self._refresh()
+
+    def _remove(self, account_id: str) -> None:
+        if QMessageBox.question(
+                self, "График", "Удалить аккаунт?"
+        ) != QMessageBox.StandardButton.Yes:
+            return
+        self.store.remove(account_id)
         self._refresh()
