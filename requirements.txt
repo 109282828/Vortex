@@ -1,0 +1,13 @@
+playwright==1.47.0
+moviepy==1.0.3
+pyttsx3==2.90
+Pillow==10.4.0
+psutil==6.0.0
+requests==2.32.3
+plyer==2.1.0
+yt-dlp==2024.8.6
+pystray==0.19.5
+cryptography==43.0.1
+numpy==1.26.4
+imageio-ffmpeg==0.5.1
+pyinstaller==6.10.0
