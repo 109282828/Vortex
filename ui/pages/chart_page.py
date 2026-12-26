@@ -3,15 +3,16 @@ from PyQt6.QtCore import Qt, pyqtSignal
 from PyQt6.QtWidgets import (QWidget, QVBoxLayout, QHBoxLayout, QLabel,
                              QPushButton, QListWidget, QListWidgetItem,
                              QDialog, QFormLayout, QLineEdit, QCheckBox,
-                             QMessageBox, QFrame, QComboBox)
+                             QMessageBox, QFrame)
 from ui import theme
 from core.trading.account import TradingAccountStore
+
 
 class AddTradingDialog(QDialog):
     def __init__(self, parent=None):
         super().__init__(parent)
-        self.setWindowTitle("Добавить трейдинг-аккаунт")
-        self.setMinimumWidth(480)
+        self.setWindowTitle("Добавить BinoDex")
+        self.setMinimumWidth(420)
         self.setStyleSheet(theme.qss())
         lay = QVBoxLayout(self)
         lay.setContentsMargins(22, 22, 22, 22)
@@ -20,14 +21,10 @@ class AddTradingDialog(QDialog):
         form = QFormLayout()
         form.setVerticalSpacing(10)
         self.email = QLineEdit()
-        self.email.setPlaceholderText("почта для входа в BinoDex")
-        self.password = QLineEdit()
-        self.password.setEchoMode(QLineEdit.EchoMode.Password)
-        self.demo = QCheckBox("Демо-аккаунт")
+        self.email.setPlaceholderText("почта")
+        self.demo = QCheckBox("Демо")
         self.demo.setChecked(True)
-
         form.addRow("Почта", self.email)
-        form.addRow("Пароль", self.password)
         form.addRow("Режим", self.demo)
         lay.addLayout(form)
 
@@ -45,16 +42,14 @@ class AddTradingDialog(QDialog):
 
     def _accept(self) -> None:
         if "@" not in self.email.text():
-            QMessageBox.warning(self, "Диалог", "Нужна корректная почта.")
+            QMessageBox.warning(self, "BinoDex", "Нужна почта.")
             return
         self.accept()
 
     def data(self) -> dict:
-        return {
-            "email": self.email.text().strip(),
-            "password": self.password.text(),
-            "demo": self.demo.isChecked(),
-        }
+        return {"email": self.email.text().strip(),
+                "demo": self.demo.isChecked()}
+
 
 class ChartPage(QWidget):
     account_added = pyqtSignal(dict)
@@ -76,7 +71,6 @@ class ChartPage(QWidget):
         self.counter.setProperty("class", "sub")
         head.addWidget(self.counter)
         head.addStretch(1)
-
         self.btn_add = QPushButton("Добавить аккаунт")
         self.btn_add.setProperty("class", "primary")
         self.btn_add.setCursor(Qt.CursorShape.PointingHandCursor)
@@ -86,23 +80,11 @@ class ChartPage(QWidget):
 
         link = QLabel(f"Ссылка: {site_url}")
         link.setProperty("class", "sub")
-        link.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
         outer.addWidget(link)
-
-        hint = QLabel(
-            "Вход: «Начать торговать» → почта + галочка политики → код → "
-            "экран торговли. Пара: плюсик у BTC → USD/JPY OTC. Сумма — 25% "
-            "баланса, пересчёт каждый раз. Экспирация «30-е», если до "
-            "закрытия < 29 сек — снова «30-е». Направление: график вверх → "
-            "КУПИТЬ, вниз → ПРОДАТЬ. Демо пополняется до 10000.")
-        hint.setProperty("class", "sub")
-        hint.setWordWrap(True)
-        outer.addWidget(hint)
 
         self.list = QListWidget()
         self.list.setSpacing(6)
         outer.addWidget(self.list, 1)
-
         self._refresh()
 
     def _refresh(self) -> None:
@@ -113,26 +95,23 @@ class ChartPage(QWidget):
             lay = QVBoxLayout(card)
             lay.setContentsMargins(16, 10, 16, 10)
             lay.setSpacing(3)
-
             top = QLabel(acc["email"])
             top.setStyleSheet("font-size: 15px; font-weight: 700;")
             lay.addWidget(top)
-
             mode = "ДЕМО" if acc.get("demo") else "РЕАЛ"
-            bal = acc.get("last_balance", 0.0)
-            sub = QLabel(f"{mode}  ·  баланс: {bal:.2f}")
+            sub = QLabel(
+                f"{mode}  ·  баланс: {acc.get('last_balance', 0.0):.2f}")
             sub.setProperty("class", "sub")
             lay.addWidget(sub)
 
             row = QHBoxLayout()
             row.addStretch(1)
-            toggle = QPushButton("Переключить демо/реал")
+            toggle = QPushButton("Демо/Реал")
             toggle.setProperty("class", "ghost")
             toggle.setCursor(Qt.CursorShape.PointingHandCursor)
             toggle.clicked.connect(
                 lambda _, aid=acc["id"]: self._toggle_mode(aid))
             row.addWidget(toggle)
-
             del_btn = QPushButton("Удалить")
             del_btn.setProperty("class", "ghost")
             del_btn.setCursor(Qt.CursorShape.PointingHandCursor)
@@ -156,7 +135,7 @@ class ChartPage(QWidget):
             return
         d = dlg.data()
         try:
-            acc = self.store.add(d["email"], d["password"], d["demo"])
+            acc = self.store.add(d["email"], d["demo"])
         except Exception as e:
             QMessageBox.warning(self, "График", f"Не добавлено: {e}")
             return
