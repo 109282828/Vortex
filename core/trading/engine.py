@@ -5,6 +5,7 @@ from typing import Optional, Callable, Awaitable
 from core.logger import get_logger
 from core.browser import BotBrowser
 from core.recovery import heal
+from core.selectors import SelectorRegistry
 from core.stealth import (gauss_pause, human_click, human_move,
                           human_scroll, human_type, human_delay)
 from ui.pages.screen_page import bus as frame_bus
@@ -14,13 +15,15 @@ log = get_logger("vortex.trading")
 class TradingBot:
     def __init__(self, account_id: str, cfg: dict, browser: BotBrowser,
                  state_dir: Path, creds: dict,
-                 ask_code: Optional[Callable[[str], Awaitable[str]]] = None):
+                 ask_code: Optional[Callable[[str], Awaitable[str]]] = None,
+                 selectors: Optional[SelectorRegistry] = None):
         self.account_id = account_id
         self.cfg = cfg
         self.browser = browser
         self.state_dir = state_dir
         self.creds = creds
         self.ask_code = ask_code
+        self.selectors = selectors or SelectorRegistry(state_dir)
         self.state_file = state_dir / f"trading_{account_id}.json"
         self.state = self._load_state()
         self._stop = False
@@ -108,21 +111,20 @@ class TradingBot:
         self.state["lessons"] = self.state["lessons"][-100:]
         self._save_state()
 
+    async def _find(self, key: str, timeout: int = 6000):
+        return await self.selectors.find(self.browser.page, "trading",
+                                         key, timeout=timeout)
+
     async def _login_flow(self) -> None:
         page = self.browser.page
         await page.goto(self.cfg["site"], wait_until="domcontentloaded",
                         timeout=60000)
         await asyncio.sleep(random.uniform(2.5, 5.0))
-        btn = await self._find_any([
-            'button:has-text("Начать торговать")',
-            'a:has-text("Начать торговать")',
-            '[data-testid="start-trade"]'])
+        btn = await self._find("start_trade")
         if btn:
             await self._click_el(btn)
             await asyncio.sleep(random.uniform(1.5, 3.0))
-        email_in = await self._find_any([
-            'input[type="email"]', 'input[name="email"]',
-            'input[placeholder*="mail" i]'])
+        email_in = await self._find("email_input")
         if not email_in:
             self.state["logged_in"] = True
             self._save_state()
@@ -130,31 +132,26 @@ class TradingBot:
         await email_in.click()
         await human_type(page, self.creds["email"])
         await asyncio.sleep(human_delay(0.4, 0.2))
-        cb = await self._find_any([
-            'input[type="checkbox"]', '[role="checkbox"]',
-            'label:has-text("политик")'])
+        cb = await self._find("policy_checkbox")
         if cb:
             await self._click_el(cb)
             await asyncio.sleep(human_delay(0.3, 0.15))
-        cont = await self._find_any([
-            'button:has-text("Продолжить")', 'button[type="submit"]',
-            '[data-testid="continue"]'])
+        cont = await self._find("continue_btn")
         if cont:
             await self._click_el(cont)
             await asyncio.sleep(random.uniform(1.5, 3.0))
         if self.ask_code:
-            code = await self.ask_code(f"BinoDex код для {self.creds['email']}")
-            code_inputs = await page.query_selector_all(
+            code = await self.ask_code(
+                f"BinoDex код для {self.creds['email']}")
+            digits = await page.query_selector_all(
                 'input[inputmode="numeric"], input[maxlength="1"]')
-            if len(code_inputs) >= 4:
-                for i, ch in enumerate(code.strip()[:len(code_inputs)]):
-                    await code_inputs[i].click()
+            if len(digits) >= 4:
+                for i, ch in enumerate(code.strip()[:len(digits)]):
+                    await digits[i].click()
                     await page.keyboard.type(ch)
                     await asyncio.sleep(random.uniform(0.08, 0.22))
             else:
-                inp = await self._find_any([
-                    'input[name="code"]', 'input[placeholder*="код" i]',
-                    'input[autocomplete="one-time-code"]'])
+                inp = await self._find("code_input")
                 if inp:
                     await inp.click()
                     await human_type(page, code)
@@ -177,28 +174,20 @@ class TradingBot:
         await asyncio.sleep(gauss_pause(8000, 45000, 0.35))
 
     async def _dismiss_ads(self) -> None:
-        page = self.browser.page
-        for sel in ['button:has-text("Закрыть")', '[aria-label="Close"]',
-                    '[data-testid="ad-close"]',
-                    'div[role="dialog"] button[aria-label*="close" i]']:
-            el = await page.query_selector(sel)
-            if el and await el.is_visible():
-                try:
-                    await self._click_el(el)
-                    await asyncio.sleep(random.uniform(0.4, 1.2))
-                except Exception:
-                    pass
+        el = await self._find("close_ad", timeout=2500)
+        if el:
+            try:
+                await self._click_el(el)
+                await asyncio.sleep(random.uniform(0.4, 1.2))
+            except Exception:
+                pass
 
     async def _ensure_pair(self) -> None:
-        plus = await self._find_any([
-            'button[aria-label*="добав" i]', '[data-testid="add-pair"]',
-            'button:has-text("+")'])
+        plus = await self._find("add_pair", timeout=3500)
         if plus:
             await self._click_el(plus)
             await asyncio.sleep(random.uniform(0.8, 1.8))
-            target = await self._find_any([
-                'text=USD/JPY OTC', '[data-testid="pair-USDJPY-OTC"]',
-                'div:has-text("USD/JPY OTC")'])
+            target = await self._find("pair_usdjpy", timeout=4000)
             if target:
                 await self._click_el(target)
                 await asyncio.sleep(random.uniform(0.8, 1.6))
@@ -211,17 +200,14 @@ class TradingBot:
             return
         page = self.browser.page
         try:
-            amt = await self._find_any([
-                'input[name="amount"]', 'input[placeholder*="сумма" i]'])
+            amt = await self._find("amount_input", timeout=3500)
             if amt:
                 await amt.click()
                 await page.keyboard.press("Control+A")
                 await page.keyboard.press("Backspace")
                 await human_type(page, str(self.cfg["demo_topup"]))
                 await asyncio.sleep(human_delay(0.3, 0.15))
-                btn = await self._find_any([
-                    'button:has-text("Пополнить")',
-                    '[data-testid="topup"]'])
+                btn = await self._find("topup_btn", timeout=3500)
                 if btn:
                     await self._click_el(btn)
                     await asyncio.sleep(random.uniform(1.0, 2.5))
@@ -235,9 +221,7 @@ class TradingBot:
         if bal is None:
             return
         amount = max(1.0, round(bal * self.cfg["trade_pct"], 2))
-        inp = await self._find_any([
-            'input[name="amount"]', 'input[data-testid="amount"]',
-            'input[placeholder*="сумма" i]'])
+        inp = await self._find("amount_input", timeout=3500)
         if not inp:
             return
         await inp.click()
@@ -247,14 +231,11 @@ class TradingBot:
 
     async def _set_expiry_30(self) -> None:
         page = self.browser.page
-        sel = await self._find_any([
-            '[data-testid="expiry"]', 'button:has-text("30-е")',
-            'button:has-text("30")'])
+        sel = await self._find("expiry_btn", timeout=3500)
         if sel:
             await self._click_el(sel)
             await asyncio.sleep(random.uniform(0.5, 1.2))
-            opt = await self._find_any([
-                'text=30-е', '[data-value="30"]', 'li:has-text("30")'])
+            opt = await self._find("expiry_opt", timeout=3000)
             if opt:
                 await self._click_el(opt)
                 await asyncio.sleep(random.uniform(0.4, 1.0))
@@ -264,7 +245,7 @@ class TradingBot:
             if m and int(m.group(1)) < self.cfg["min_close_seconds"] and sel:
                 await self._click_el(sel)
                 await asyncio.sleep(random.uniform(0.4, 0.9))
-                opt = await self._find_any(['text=30-е'])
+                opt = await self._find("expiry_opt", timeout=2000)
                 if opt:
                     await self._click_el(opt)
         except Exception:
@@ -310,10 +291,8 @@ class TradingBot:
             return random.choice(["buy", "sell"])
 
     async def _open_trade(self, direction: str) -> None:
-        sels = (['button:has-text("КУПИТЬ")', '[data-testid="buy"]']
-                if direction == "buy"
-                else ['button:has-text("ПРОДАТЬ")', '[data-testid="sell"]'])
-        btn = await self._find_any(sels)
+        key = "buy_btn" if direction == "buy" else "sell_btn"
+        btn = await self._find(key, timeout=4000)
         if not btn:
             log.warning("[%s] trade button not found (%s)",
                         self.account_id, direction)
@@ -329,25 +308,15 @@ class TradingBot:
         log.info("[%s] trade %s", self.account_id, direction)
 
     async def _read_balance(self) -> Optional[float]:
-        page = self.browser.page
+        el = await self._find("balance", timeout=2500)
         try:
-            txt = await page.inner_text("body")
-            m = re.search(r"(\d[\d\s]{2,})\s*[₽$]", txt)
+            txt = await el.inner_text() if el else \
+                await self.browser.page.inner_text("body")
+            m = re.search(r"(\d[\d\s\u00a0]{2,})\s*[₽$]", txt or "")
             if m:
                 return float(m.group(1).replace(" ", "").replace("\u00a0", ""))
         except Exception:
             pass
-        return None
-
-    async def _find_any(self, selectors: list[str]):
-        page = self.browser.page
-        for s in selectors:
-            try:
-                el = await page.query_selector(s)
-                if el and await el.is_visible():
-                    return el
-            except Exception:
-                continue
         return None
 
     async def _click_el(self, el) -> None:
