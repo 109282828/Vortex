@@ -9,6 +9,7 @@ from core.stealth import human_type, human_click, human_delay
 
 log = get_logger("vortex.tiktok.session")
 
+
 class TikTokAccountStore:
     def __init__(self, data_dir: Path):
         self.file = data_dir / "tiktok_accounts.json"
@@ -57,6 +58,7 @@ class TikTokAccountStore:
                 return a
         return None
 
+
 class TikTokAdder:
     def __init__(self, store: TikTokAccountStore, ask_code,
                  assets_dir: Optional[Path] = None):
@@ -79,7 +81,8 @@ class TikTokAdder:
                 wait_until="domcontentloaded", timeout=45000)
             await asyncio.sleep(random.uniform(2.0, 4.0))
             user_in = await page.wait_for_selector(
-                'input[name="username"], input[type="text"]', timeout=15000)
+                'input[name="username"], input[type="text"]',
+                timeout=15000)
             await user_in.click()
             await human_type(page, login)
             await asyncio.sleep(human_delay(0.3, 0.15))
@@ -90,21 +93,45 @@ class TikTokAdder:
             await asyncio.sleep(human_delay(0.3, 0.15))
             submit = await page.wait_for_selector(
                 'button[type="submit"]', timeout=15000)
-            await human_click(page, *await self._center(submit))
+            pt = await self._center(submit)
+            if pt:
+                await human_click(page, pt[0], pt[1])
+            else:
+                await submit.click()
             await asyncio.sleep(random.uniform(2.0, 4.0))
-            code_input = await page.query_selector(
-                'input[name="verify_code"], input[inputmode="numeric"], '
-                'input[autocomplete="one-time-code"]')
+
+            code_input = None
+            for _ in range(6):
+                code_input = await page.query_selector(
+                    'input[name="verify_code"], '
+                    'input[inputmode="numeric"], '
+                    'input[autocomplete="one-time-code"]')
+                if code_input:
+                    break
+                await asyncio.sleep(1.0)
+
             if code_input:
                 code = await self.ask_code(f"TikTok код для {login}")
-                await code_input.click()
-                await human_type(page, code)
-                await asyncio.sleep(human_delay(0.3, 0.15))
-                btn = await page.query_selector('button[type="submit"]')
-                if btn:
-                    await human_click(page, *await self._center(btn))
-                await asyncio.sleep(random.uniform(3.0, 5.0))
-            await page.wait_for_url("**/foryou**", timeout=30000)
+                if code and code.strip():
+                    await code_input.click()
+                    await human_type(page, code.strip())
+                    await asyncio.sleep(human_delay(0.3, 0.15))
+                    btn = await page.query_selector('button[type="submit"]')
+                    if btn:
+                        pt = await self._center(btn)
+                        if pt:
+                            await human_click(page, pt[0], pt[1])
+                        else:
+                            await btn.click()
+                    await asyncio.sleep(random.uniform(3.0, 5.0))
+
+            try:
+                await page.wait_for_url(
+                    "**/foryou**", timeout=30000)
+            except Exception:
+                if "tiktok.com" not in (page.url or ""):
+                    raise RuntimeError(
+                        f"login failed, url={page.url}")
 
             acc = self._finalize_meta(account_id, login, meta)
             self.store.add(acc)
@@ -113,7 +140,10 @@ class TikTokAdder:
                      bool(acc["banner_path"]))
             return acc
         finally:
-            await br.close()
+            try:
+                await br.close()
+            except Exception as e:
+                log.warning("close after add: %s", e)
 
     def _finalize_meta(self, account_id: str, login: str,
                        meta: dict) -> dict:
@@ -123,13 +153,23 @@ class TikTokAdder:
         banner_path = meta.get("banner_path") or ""
 
         if not avatar_path or not Path(avatar_path).exists():
-            avatar_path = str(generate_avatar(
-                seed=account_id, out_path=self.assets_dir /
-                f"{account_id}_avatar.png", nickname=name))
+            try:
+                avatar_path = str(generate_avatar(
+                    seed=account_id,
+                    out_path=self.assets_dir / f"{account_id}_avatar.png",
+                    nickname=name))
+            except Exception as e:
+                log.warning("avatar failed: %s", e)
+                avatar_path = ""
         if not banner_path or not Path(banner_path).exists():
-            banner_path = str(generate_banner(
-                seed=account_id, out_path=self.assets_dir /
-                f"{account_id}_banner.mp4", topic=topic))
+            try:
+                banner_path = str(generate_banner(
+                    seed=account_id,
+                    out_path=self.assets_dir / f"{account_id}_banner.mp4",
+                    topic=topic))
+            except Exception as e:
+                log.warning("banner failed: %s", e)
+                banner_path = ""
 
         return {
             "id": account_id,
@@ -144,7 +184,12 @@ class TikTokAdder:
             "entered_at": time.time(),
         }
 
-    async def _center(self, el) -> tuple[float, float]:
-        box = await el.bounding_box()
-        return (box["x"] + box["width"] / 2,
-                box["y"] + box["height"] / 2) if box else (0.0, 0.0)
+    async def _center(self, el) -> Optional[tuple[float, float]]:
+        try:
+            box = await el.bounding_box()
+            if not box:
+                return None
+            return (box["x"] + box["width"] / 2,
+                    box["y"] + box["height"] / 2)
+        except Exception:
+            return None
