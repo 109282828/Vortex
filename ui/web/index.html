@@ -3,45 +3,93 @@
 <head>
   <meta charset="utf-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1" />
-  <title>Vortex 3D</title>
+  <title>Vortex 2.0</title>
   <link rel="stylesheet" href="style.css" />
   <script src="https://cdn.jsdelivr.net/npm/three@0.158.0/build/three.min.js"></script>
+  <script src="https://cdn.jsdelivr.net/npm/chart.js@4.4.1/dist/chart.umd.min.js"></script>
   <script src="qrc:///qtwebchannel/qwebchannel.js"></script>
 </head>
 <body>
   <div id="bg"></div>
   <canvas id="scene"></canvas>
 
-  <header id="topbar">
+  <aside id="sidebar">
     <div class="brand">
       <div class="logo">VORTEX</div>
-      <div class="sub">bot farm · 3D</div>
+      <div class="sub">AI · AUTOMATION · PROFIT</div>
     </div>
-    <div class="kpis" id="kpis"></div>
-    <div class="controls">
-      <button id="btn-restart" class="btn ghost">Перезапуск</button>
-      <button id="btn-stop" class="btn danger">Стоп</button>
-      <button id="btn-start" class="btn primary">Старт</button>
+    <nav id="nav"></nav>
+    <div class="pro">
+      <div class="pro-title">Vortex Pro</div>
+      <div class="pro-sub">Все модули активны</div>
+    </div>
+  </aside>
+
+  <header id="topbar">
+    <div class="welcome">
+      <div class="welcome-icon">⚡</div>
+      <div>
+        <div class="welcome-title">Добро пожаловать в Vortex!</div>
+        <div class="welcome-sub">Ваша автономная AI-платформа для заработка и автоматизации</div>
+      </div>
+    </div>
+    <div class="top-status">
+      <span id="sys-dot" class="dot"></span>
+      <span id="sys-text">Система работает</span>
     </div>
   </header>
 
-  <aside id="sidebar">
-    <nav id="nav"></nav>
-    <div class="status" id="status">idle</div>
-  </aside>
-
   <main id="content">
+    <!-- DASHBOARD -->
     <section id="page-main" class="page active">
-      <div class="hero">
-        <h1>Ферма</h1>
-        <p class="hero-sub">Живая 3D-сцена. Кубы — боты. Цвет — статус. Клик — фокус.</p>
+      <div class="kpis" id="kpis"></div>
+      <div class="grid-main">
+        <div class="panel modules-panel">
+          <div class="panel-title">Статус модулей</div>
+          <div id="modules" class="modules"></div>
+        </div>
+        <div class="panel chart-panel">
+          <div class="panel-head">
+            <div class="panel-title">Общая статистика</div>
+            <div class="range-btns">
+              <button data-days="7" class="range active">7 дней</button>
+              <button data-days="30" class="range">30 дней</button>
+              <button data-days="90" class="range">90 дней</button>
+            </div>
+          </div>
+          <canvas id="chart-main" height="220"></canvas>
+        </div>
+        <div class="panel actions-panel">
+          <div class="panel-head">
+            <div class="panel-title">Последние действия</div>
+          </div>
+          <div id="actions" class="actions-list"></div>
+        </div>
       </div>
-      <div class="panel log-panel">
-        <div class="panel-title">События</div>
-        <div id="log" class="log"></div>
+      <div class="grid-bottom">
+        <div class="panel task-panel">
+          <div class="panel-title">Текущая задача</div>
+          <div class="task-row">
+            <div class="ring" id="ring"><span id="ring-val">0%</span></div>
+            <div class="task-info">
+              <div id="task-title" class="task-title">Нет активных задач</div>
+              <div id="task-sub" class="task-sub">Добавь аккаунты и нажми «Старт»</div>
+            </div>
+          </div>
+        </div>
+        <div class="panel quick-panel">
+          <div class="panel-title">Быстрые действия</div>
+          <div class="quick-grid">
+            <button id="q-start" class="quick"><span>▶</span>Запустить ботов</button>
+            <button id="q-stop" class="quick"><span>■</span>Остановить</button>
+            <button id="q-analyze" class="quick"><span>📊</span>Аналитика</button>
+            <button id="q-agent" class="quick"><span>⚡</span>AI Agent</button>
+          </div>
+        </div>
       </div>
     </section>
 
+    <!-- TIKTOK -->
     <section id="page-tiktok" class="page">
       <div class="panel form-panel">
         <div class="panel-title">TikTok аккаунты</div>
@@ -55,6 +103,7 @@
       </div>
     </section>
 
+    <!-- BINODEX -->
     <section id="page-chart" class="page">
       <div class="panel form-panel">
         <div class="panel-title">BinoDex аккаунты</div>
@@ -67,6 +116,22 @@
       </div>
     </section>
 
+    <!-- AGENT -->
+    <section id="page-agent" class="page">
+      <div class="panel">
+        <div class="panel-title">Vortex Agent</div>
+        <div class="form">
+          <input id="agent-task" placeholder="Напиши задачу: «опубликуй видео», «прогрей аккаунт», «сделай сделку»…" />
+          <button id="agent-run" class="btn primary">Выполнить</button>
+          <button id="agent-stop" class="btn ghost">Стоп</button>
+        </div>
+        <div class="hint">Агент планирует шаги и выполняет только действия TikTok и BinoDex. Опасные — с подтверждением.</div>
+        <div id="agent-status" class="agent-status"></div>
+        <div id="agent-log" class="agent-log"></div>
+      </div>
+    </section>
+
+    <!-- SCREEN -->
     <section id="page-screen" class="page">
       <div class="panel">
         <div class="panel-title">Экран</div>
@@ -74,6 +139,20 @@
       </div>
     </section>
 
+    <!-- ANALYTICS -->
+    <section id="page-analytics" class="page">
+      <div class="panel">
+        <div class="panel-head">
+          <div class="panel-title">Аналитика</div>
+          <button id="ana-export" class="btn ghost">Экспорт CSV</button>
+        </div>
+        <div id="ana-kpi" class="kpis small"></div>
+        <canvas id="chart-analytics" height="220"></canvas>
+        <div id="ana-actions" class="actions-list"></div>
+      </div>
+    </section>
+
+    <!-- SETTINGS -->
     <section id="page-settings" class="page">
       <div class="panel">
         <div class="panel-title">Настройки</div>
@@ -84,7 +163,20 @@
         </div>
       </div>
     </section>
+
+    <!-- LOGS -->
+    <section id="page-logs" class="page">
+      <div class="panel">
+        <div class="panel-title">Логи</div>
+        <div id="logs" class="log"></div>
+      </div>
+    </section>
   </main>
+
+  <footer id="statusbar">
+    <span id="sb-left">Подключено к серверу</span>
+    <span id="sb-right">Версия 2.0.0</span>
+  </footer>
 
   <div id="modal-code" class="modal hidden">
     <div class="modal-card">
