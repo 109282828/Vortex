@@ -1,15 +1,15 @@
 from __future__ import annotations
 import asyncio, json, random, time
 from pathlib import Path
-from typing import Optional, Callable, Awaitable
+from typing import Optional
 from core.logger import get_logger
 from core.browser import BotBrowser
-from core.stealth import human_type, human_click, human_delay, gauss_pause
+from core.avatar import generate_avatar, generate_banner
+from core.stealth import human_type, human_click, human_delay
 
 log = get_logger("vortex.tiktok.session")
 
 class TikTokAccountStore:
-    """Хранилище до 20 TikTok-аккаунтов + их профилей."""
     def __init__(self, data_dir: Path):
         self.file = data_dir / "tiktok_accounts.json"
         self.data_dir = data_dir
@@ -58,14 +58,15 @@ class TikTokAccountStore:
         return None
 
 class TikTokAdder:
-    """Пошаговое добавление аккаунта через UI-хуки."""
-    def __init__(self, store: TikTokAccountStore, ask_code):
+    def __init__(self, store: TikTokAccountStore, ask_code,
+                 assets_dir: Optional[Path] = None):
         self.store = store
-        self.ask_code = ask_code           # async callback: запрос кода
+        self.ask_code = ask_code
+        self.assets_dir = assets_dir or (store.data_dir / "assets")
+        self.assets_dir.mkdir(parents=True, exist_ok=True)
 
     async def add_account(self, login: str, password: str,
                           meta: dict, headless: bool = False) -> dict:
-        """meta: {name, avatar_path, description, banner_path, topic}."""
         if self.store.count() >= 20:
             raise RuntimeError("limit 20 tiktok accounts")
         account_id = f"tt_{int(time.time())}_{random.randint(1000, 9999)}"
@@ -73,12 +74,12 @@ class TikTokAdder:
         try:
             await br.start()
             page = br.page
-            await page.goto("https://www.tiktok.com/login/phone-or-email/email",
-                            wait_until="domcontentloaded", timeout=45000)
+            await page.goto(
+                "https://www.tiktok.com/login/phone-or-email/email",
+                wait_until="domcontentloaded", timeout=45000)
             await asyncio.sleep(random.uniform(2.0, 4.0))
             user_in = await page.wait_for_selector(
-                'input[name="username"], input[type="text"]',
-                timeout=15000)
+                'input[name="username"], input[type="text"]', timeout=15000)
             await user_in.click()
             await human_type(page, login)
             await asyncio.sleep(human_delay(0.3, 0.15))
@@ -91,8 +92,6 @@ class TikTokAdder:
                 'button[type="submit"]', timeout=15000)
             await human_click(page, *await self._center(submit))
             await asyncio.sleep(random.uniform(2.0, 4.0))
-
-            # если появилось поле кода — запрашиваем у Сэма
             code_input = await page.query_selector(
                 'input[name="verify_code"], input[inputmode="numeric"], '
                 'input[autocomplete="one-time-code"]')
@@ -105,28 +104,47 @@ class TikTokAdder:
                 if btn:
                     await human_click(page, *await self._center(btn))
                 await asyncio.sleep(random.uniform(3.0, 5.0))
-
-            # ждём выхода на главную
             await page.wait_for_url("**/foryou**", timeout=30000)
-            acc = {
-                "id": account_id,
-                "login": login,
-                "name": meta.get("name") or f"user_{account_id[-4:]}",
-                "description": meta.get("description", ""),
-                "topic": meta.get("topic", "lifestyle"),
-                "avatar_path": meta.get("avatar_path", ""),
-                "banner_path": meta.get("banner_path", ""),
-                "added_at": time.time(),
-                "warmed": False,
-                "entered_at": time.time(),
-            }
+
+            acc = self._finalize_meta(account_id, login, meta)
             self.store.add(acc)
-            log.info("tiktok account added: %s", account_id)
+            log.info("tiktok account added: %s (avatar=%s banner=%s)",
+                     account_id, bool(acc["avatar_path"]),
+                     bool(acc["banner_path"]))
             return acc
         finally:
             await br.close()
 
+    def _finalize_meta(self, account_id: str, login: str,
+                       meta: dict) -> dict:
+        name = meta.get("name") or f"user_{account_id[-4:]}"
+        topic = meta.get("topic", "lifestyle")
+        avatar_path = meta.get("avatar_path") or ""
+        banner_path = meta.get("banner_path") or ""
+
+        if not avatar_path or not Path(avatar_path).exists():
+            avatar_path = str(generate_avatar(
+                seed=account_id, out_path=self.assets_dir /
+                f"{account_id}_avatar.png", nickname=name))
+        if not banner_path or not Path(banner_path).exists():
+            banner_path = str(generate_banner(
+                seed=account_id, out_path=self.assets_dir /
+                f"{account_id}_banner.mp4", topic=topic))
+
+        return {
+            "id": account_id,
+            "login": login,
+            "name": name,
+            "description": meta.get("description", ""),
+            "topic": topic,
+            "avatar_path": avatar_path,
+            "banner_path": banner_path,
+            "added_at": time.time(),
+            "warmed": False,
+            "entered_at": time.time(),
+        }
+
     async def _center(self, el) -> tuple[float, float]:
         box = await el.bounding_box()
-        return (box["x"] + box["width"] / 2, box["y"] + box["height"] / 2) \
-            if box else (0.0, 0.0)
+        return (box["x"] + box["width"] / 2,
+                box["y"] + box["height"] / 2) if box else (0.0, 0.0)
