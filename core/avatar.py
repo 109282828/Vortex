@@ -9,11 +9,14 @@ log = get_logger("vortex.avatar")
 
 AVATAR_SIZE = 512
 
+
 def _rng(seed: str) -> random.Random:
     return random.Random(hashlib.sha256(seed.encode()).digest())
 
+
 def _lerp(a, b, t):
     return tuple(int(a[i] + (b[i] - a[i]) * t) for i in range(3))
+
 
 def _palette(r: random.Random) -> tuple[tuple[int, int, int],
                                          tuple[int, int, int]]:
@@ -25,6 +28,7 @@ def _palette(r: random.Random) -> tuple[tuple[int, int, int],
     ]
     return r.choice(palettes)
 
+
 def _font(size: int):
     for f in ("C:/Windows/Fonts/arialbd.ttf",
               "C:/Windows/Fonts/segoeuib.ttf",
@@ -33,22 +37,20 @@ def _font(size: int):
             return ImageFont.truetype(f, size)
     return ImageFont.load_default()
 
+
 def generate_avatar(seed: str, out_path: Path,
                     nickname: Optional[str] = None) -> Path:
-    """Процедурная неон-ава: градиент, спираль, инициалы."""
     r = _rng(seed)
     c1, c2 = _palette(r)
     size = AVATAR_SIZE
     img = Image.new("RGB", (size, size), (8, 6, 16))
     d = ImageDraw.Draw(img)
 
-    # фон-градиент
     for y in range(size):
         t = y / size
         col = _lerp(c1, c2, t)
         d.line([(0, y), (size, y)], fill=col)
 
-    # спираль-вихрь
     cx = cy = size // 2
     rmax = size * 0.42
     turns = r.uniform(2.0, 3.5)
@@ -59,18 +61,17 @@ def generate_avatar(seed: str, out_path: Path,
         t = i / steps
         ang = t * turns * 2 * math.pi + phase
         rad = t * rmax
-        pts.append((cx + rad * math.cos(ang), cy + rad * math.sin(ang)))
+        pts.append((cx + rad * math.cos(ang),
+                    cy + rad * math.sin(ang)))
     for i in range(len(pts) - 1):
         t = i / len(pts)
         w = max(1, int((1 - t) * size * 0.04))
         d.line([pts[i], pts[i + 1]], fill=(255, 255, 255), width=w)
 
-    # центр-ядро
     core = size * 0.08
     d.ellipse([cx - core, cy - core, cx + core, cy + core],
               fill=(255, 240, 255))
 
-    # инициалы/ник
     text = (nickname or seed)[:2].upper()
     f = _font(int(size * 0.28))
     tw = d.textlength(text, font=f)
@@ -80,7 +81,6 @@ def generate_avatar(seed: str, out_path: Path,
     d.text((tx + 3, ty + 3), text, font=f, fill=(0, 0, 0))
     d.text((tx, ty), text, font=f, fill=(255, 255, 255))
 
-    # мягкое свечение
     glow = img.filter(ImageFilter.GaussianBlur(size * 0.015))
     out = Image.blend(img, glow, 0.35)
     out = out.resize((size, size), Image.LANCZOS)
@@ -90,7 +90,6 @@ def generate_avatar(seed: str, out_path: Path,
     log.info("avatar generated: %s", out_path)
     return out_path
 
-# ---------- баннер-видео ----------
 
 def _gradient_frame(t: float, c1, c2, w: int, h: int) -> Image.Image:
     img = Image.new("RGB", (w, h), (6, 4, 12))
@@ -110,11 +109,15 @@ def _gradient_frame(t: float, c1, c2, w: int, h: int) -> Image.Image:
                         px[x + dx, y + dy] = (r, g, b)
     return img
 
+
 def generate_banner(seed: str, out_path: Path, topic: str = "",
                     duration: float = 3.0, fps: int = 30,
                     w: int = 1080, h: int = 1920) -> Path:
-    """Процедурный баннер-видео: градиент, VORTEX, полоса-пульс."""
-    from moviepy.editor import VideoClip
+    try:
+        from moviepy.editor import VideoClip
+    except Exception as e:
+        log.warning("generate_banner: moviepy unavailable: %s", e)
+        return out_path
     r = _rng(seed)
     c1, c2 = _palette(r)
     f_big = _font(120)
@@ -127,7 +130,8 @@ def generate_banner(seed: str, out_path: Path, topic: str = "",
         tw = d.textlength(txt, font=f_big)
         d.text(((w - tw) / 2, h / 2 - 140), txt, font=f_big,
                fill=(255, 255, 255))
-        sub = f"@{topic} • смотри до конца" if topic else "смотри до конца"
+        sub = f"@{topic} • смотри до конца" if topic \
+            else "смотри до конца"
         tw2 = d.textlength(sub, font=f_sm)
         d.text(((w - tw2) / 2, h / 2 + 30), sub, font=f_sm,
                fill=(255, 220, 250))
@@ -138,8 +142,18 @@ def generate_banner(seed: str, out_path: Path, topic: str = "",
         return im
 
     clip = VideoClip(frame, duration=duration)
-    out_path.parent.mkdir(parents=True, exist_ok=True)
-    clip.write_videofile(str(out_path), fps=fps, codec="libx264",
-                         logger=None)
-    log.info("banner generated: %s", out_path)
+    try:
+        out_path.parent.mkdir(parents=True, exist_ok=True)
+        clip.write_videofile(str(out_path), fps=fps,
+                             codec="libx264",
+                             audio_codec="aac", logger=None,
+                             threads=2)
+        log.info("banner generated: %s", out_path)
+    except Exception as e:
+        log.warning("generate_banner failed: %s", e)
+    finally:
+        try:
+            clip.close()
+        except Exception:
+            pass
     return out_path
