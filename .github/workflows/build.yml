@@ -53,6 +53,12 @@ jobs:
           --hidden-import core.strategist
           --hidden-import core.learner
           --hidden-import core.curiosity
+          --hidden-import core.analytics
+          --hidden-import core.analytics.engine
+          --hidden-import core.agent
+          --hidden-import core.agent.agent
+          --hidden-import core.security
+          --hidden-import core.security.guard
           main.py
       - name: release
         uses: softprops/action-gh-release@v2
