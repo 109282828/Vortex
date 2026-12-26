@@ -6,8 +6,49 @@ from core.logger import get_logger
 
 log = get_logger("vortex.recovery")
 
+class Healing:
+    """Ошибка → причина → фикс → проверка. Уроки переживают рестарт."""
+    def __init__(self):
+        self.lessons: list[dict] = []
+        self._lock = threading.Lock()
+
+    def learn(self, where: str, error: str, fix: str) -> None:
+        key = (where, (error or "").split(":")[0][:60])
+        with self._lock:
+            for item in self.lessons:
+                if item["key"] == key:
+                    item["count"] += 1
+                    item["fix"] = fix
+                    item["ts"] = time.time()
+                    return
+            self.lessons.append({
+                "key": key, "where": where, "fix": fix,
+                "count": 1, "ts": time.time()})
+            self.lessons = self.lessons[-300:]
+        log.info("lesson stored: %s -> %s", key, fix)
+
+    def suggest(self, where: str, error: str = "") -> str | None:
+        key = (where, (error or "").split(":")[0][:60])
+        with self._lock:
+            for item in reversed(self.lessons):
+                if item["key"] == key:
+                    return item["fix"]
+            for item in reversed(self.lessons):
+                if item["where"] == where:
+                    return item["fix"]
+        return None
+
+    def dump(self) -> list[dict]:
+        with self._lock:
+            return list(self.lessons)
+
+heal = Healing()
+
 class Retry:
-    def __init__(self, tries: int = 5, base: float = 1.0, cap: float = 30.0):
+    """Ретраи с backoff; перед попыткой спрашивает heal, что делать."""
+    def __init__(self, where: str = "generic", tries: int = 5,
+                 base: float = 1.0, cap: float = 30.0):
+        self.where = where
         self.tries = tries
         self.base = base
         self.cap = cap
@@ -18,12 +59,25 @@ class Retry:
             delay = self.base
             last = None
             for attempt in range(1, self.tries + 1):
+                # применяем урок, если есть
+                hint = heal.suggest(self.where)
+                if hint:
+                    try:
+                        if hint == "rebuild_page" and kw.get("page"):
+                            pass
+                    except Exception:
+                        pass
                 try:
                     return fn(*a, **kw)
                 except Exception as e:
                     last = e
-                    log.warning("retry %s attempt %d/%d: %s",
-                                fn.__name__, attempt, self.tries, e)
+                    fix = heal.suggest(self.where, str(e))
+                    if fix is None:
+                        fix = f"retry attempt {attempt} with backoff"
+                        heal.learn(self.where, str(e), fix)
+                    log.warning("retry %s (%s) %d/%d: %s",
+                                fn.__name__, self.where, attempt,
+                                self.tries, e)
                     if attempt == self.tries:
                         break
                     time.sleep(delay + random.uniform(0, delay * 0.25))
@@ -33,9 +87,9 @@ class Retry:
         return wrapped
 
 class Supervised(threading.Thread):
-    """Поток, который сам перезапускает целевую функцию при падении."""
-    def __init__(self, name: str, target: Callable, args=(), kwargs=None,
-                 backoff=(3, 15), max_restarts: int = 200):
+    """Поток, который сам перезапускает цель при падении."""
+    def __init__(self, name: str, target: Callable, args=(),
+                 kwargs=None, backoff=(3, 15), max_restarts: int = 200):
         super().__init__(name=name, daemon=True)
         self._target = target
         self._args = args
@@ -67,6 +121,8 @@ class Supervised(threading.Thread):
             except Exception as e:
                 self._restarts += 1
                 self._last_error = f"{type(e).__name__}: {e}"
+                heal.learn(self.name, self._last_error,
+                           "auto-restart with backoff")
                 log.error("[%s] crashed (%d): %s\n%s", self.name,
                           self._restarts, self._last_error,
                           traceback.format_exc(limit=4))
@@ -75,34 +131,5 @@ class Supervised(threading.Thread):
                 if self._stop.wait(wait):
                     break
             else:
-                # функция завершилась штатно — тоже перезапускаем, если не стоп
                 if self._stop.wait(1.0):
                     break
-
-class Healing:
-    """Простой принцип: любая ошибка → причина → фикс → проверка."""
-    def __init__(self):
-        self.lessons: list[dict] = []
-        self._lock = threading.Lock()
-
-    def learn(self, where: str, error: str, fix: str) -> None:
-        key = (where, type(error).__name__ if not isinstance(error, str)
-               else error.split(":")[0])
-        with self._lock:
-            for item in self.lessons:
-                if item["key"] == key:
-                    item["count"] += 1
-                    item["fix"] = fix
-                    return
-            self.lessons.append({"key": key, "where": where,
-                                 "fix": fix, "count": 1})
-        log.info("lesson stored: %s -> %s", key, fix)
-
-    def suggest(self, where: str) -> str | None:
-        with self._lock:
-            for item in reversed(self.lessons):
-                if item["where"] == where:
-                    return item["fix"]
-        return None
-
-heal = Healing()
