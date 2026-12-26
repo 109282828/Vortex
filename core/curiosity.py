@@ -6,8 +6,6 @@ log = get_logger("vortex.curiosity")
 
 
 class Curiosity:
-    """Иногда пробует новое, чтобы не застрять в локальном оптимуме."""
-
     def __init__(self, explore_prob: float = 0.12):
         self.p = explore_prob
 
