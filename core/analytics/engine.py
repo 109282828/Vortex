@@ -10,14 +10,9 @@ log = get_logger("vortex.analytics")
 
 
 class Analytics:
-    """Реальные агрегаты из memory.sqlite и файлов состояния.
-    Только TikTok и BinoDex. Без выдуманных цифр."""
-
     def __init__(self, mem=None, data_dir: Optional[Path] = None):
         self.mem = mem or get_memory()
         self.data_dir = data_dir or (app_dir() / "data")
-
-    # ---------- KPI ----------
 
     def kpi(self, manager=None) -> dict:
         bots = []
@@ -87,8 +82,6 @@ class Analytics:
         except Exception:
             return 0
 
-    # ---------- статус модулей ----------
-
     def module_status(self) -> list[dict]:
         out = []
 
@@ -112,6 +105,8 @@ class Analytics:
         probe("Browser", self._probe_browser)
         probe("TikTok Manager", self._probe_tiktok)
         probe("BinoDex", self._probe_trading)
+        probe("Humanizer", self._probe_humanizer)
+        probe("Mind", self._probe_mind)
         probe("Analytics", self._probe_analytics)
         return out
 
@@ -143,10 +138,22 @@ class Analytics:
         except Exception as e:
             return False, str(e)
 
+    def _probe_humanizer(self):
+        try:
+            from core.humanizer import humanizer  # noqa
+            return True, "ready"
+        except Exception as e:
+            return False, str(e)
+
+    def _probe_mind(self):
+        try:
+            from core.mind import mind  # noqa
+            return True, "ready"
+        except Exception as e:
+            return False, str(e)
+
     def _probe_analytics(self):
         return True, "ready"
-
-    # ---------- таймсерия ----------
 
     def timeseries(self, days: int = 7) -> dict:
         days = max(1, min(int(days), 90))
@@ -185,8 +192,6 @@ class Analytics:
             "errors": [buckets[d]["errors"] for d in labels],
         }
 
-    # ---------- последние действия ----------
-
     def recent_actions(self, limit: int = 20) -> list[dict]:
         out = []
         try:
@@ -202,8 +207,6 @@ class Analytics:
                 "bot": r.get("bot"),
             })
         return out
-
-    # ---------- экспорт CSV ----------
 
     def export_csv(self, out_path: Path) -> Path:
         out_path.parent.mkdir(parents=True, exist_ok=True)
