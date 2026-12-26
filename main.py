@@ -56,6 +56,7 @@ class VortexApp:
         self.app = app
         self.cfg = cfg_store.load()
         set_level(self.cfg["runtime"]["log_level"])
+        self._autostarted = False
 
         self.loop = asyncio.new_event_loop()
         self.loop_thread = threading.Thread(
@@ -103,6 +104,8 @@ class VortexApp:
             lambda _a: self._rebuild_bots())
         self.chart_page.account_added.connect(
             lambda _a: self._rebuild_bots())
+        self.chart_page.account_removed.connect(
+            lambda _a: self._rebuild_bots())
 
         self._status_timer = QTimer(self.shell)
         self._status_timer.timeout.connect(self._refresh_status)
@@ -113,20 +116,30 @@ class VortexApp:
         self._run_bootstrap_async()
 
     def _run_bootstrap_async(self) -> None:
-        if is_bootstrapped():
-            warm_all_threadsafe(self.loop)
-            return
-
         def worker():
-            self.shell.set_status("first-run setup: deps, browsers, ffmpeg…")
-            try:
-                ensure_all(self.cfg)
-            except Exception as e:
-                log.error("bootstrap failed: %s", e)
-            self.shell.set_status("setup done · warming engines…")
+            if not is_bootstrapped():
+                self.shell.set_status("first-run setup: deps, browsers, ffmpeg…")
+                try:
+                    ensure_all(self.cfg)
+                except Exception as e:
+                    log.error("bootstrap failed: %s", e)
+            self.shell.set_status("warming engines…")
             warm_all_threadsafe(self.loop)
+            # АВТОЗАПУСК ботов
+            self._autostart_if_ready()
 
         threading.Thread(target=worker, daemon=True).start()
+
+    def _autostart_if_ready(self) -> None:
+        if self._autostarted:
+            return
+        bots = self.manager.list_bots()
+        if not bots:
+            self.shell.set_status("no accounts yet · add one")
+            return
+        self._autostarted = True
+        self.shell.set_status("autostart: starting bots…")
+        self.start_all()
 
     def _rebuild_bots(self) -> None:
         for bid in list(self.manager.list_bots()):
@@ -166,6 +179,10 @@ class VortexApp:
                  self.manager._tasks.get(b["bot_id"]), "engine", "")}
             for b in bots
         ])
+
+        # если аккаунты появились позже — автозапуск при следующем шансе
+        if bots and not self._autostarted:
+            QTimer.singleShot(1500, self._autostart_if_ready)
 
     def _asyncio_runner(self, bot):
         def runner():
