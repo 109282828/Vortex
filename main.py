@@ -13,6 +13,7 @@ from config import store as cfg_store
 from core.logger import get_logger, set_level
 from core.manager import BotManager, BotTask
 from core.recovery import heal
+from core.bootstrap import ensure_all, is_bootstrapped
 from ui.shell import Shell
 from ui.pages.main import MainPage
 from ui.pages.settings import SettingsPage
@@ -105,8 +106,29 @@ class VortexApp:
         self.shell.show()
         log.info("vortex started, data=%s", DATA_DIR)
 
-        # --- предзапуск всех пяти движков в фоне ---
-        warm_all_threadsafe(self.loop)
+        # --- bootstrap в фоне, UI не ждёт ---
+        self._run_bootstrap_async()
+
+    def _run_bootstrap_async(self) -> None:
+        if is_bootstrapped():
+            warm_all_threadsafe(self.loop)
+            return
+
+        def worker():
+            self.shell.set_status("first-run setup: deps, browsers, ffmpeg…")
+            try:
+                state = ensure_all(self.cfg)
+                steps = state.get("steps", {})
+                ok = sum(1 for v in steps.values()
+                         if v is True or (isinstance(v, dict) and any(v.values())))
+                log.info("bootstrap result: %s", state)
+            except Exception as e:
+                log.error("bootstrap failed: %s", e)
+                state = {}
+            self.shell.set_status("setup done · warming engines…")
+            warm_all_threadsafe(self.loop)
+
+        threading.Thread(target=worker, daemon=True).start()
 
     def _rebuild_bots(self) -> None:
         for bid in list(self.manager.list_bots()):
