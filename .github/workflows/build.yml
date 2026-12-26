@@ -23,7 +23,7 @@ jobs:
       - name: icon
         run: python tools/gen_icon.py
       - name: build
-        run: pyinstaller --noconfirm --onefile --windowed --name VortexBots --icon=VortexBots.ico main.py
+        run: pyinstaller --noconfirm --onefile --windowed --name VortexBots --icon=VortexBots.ico --collect-all PyQt6 main.py
       - name: release
         uses: softprops/action-gh-release@v2
         with:
