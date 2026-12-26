@@ -124,8 +124,7 @@ class ScreenPage(QWidget):
         hint = QLabel(
             "Живая трансляция каждого бота — реальный поток кадров, "
             "не скриншоты. Клик по окну — на весь экран. До 40 "
-            "окон: 20 TikTok + 20 трейдинг. В бейдже — движок "
-            "браузера.")
+            "окон: 20 TikTok + 20 трейдинг.")
         hint.setProperty("class", "sub")
         hint.setWordWrap(True)
         gv.addWidget(hint)
@@ -191,7 +190,7 @@ class ScreenPage(QWidget):
                 if self._full_id == bid:
                     self._exit_full()
 
-        for i, (bid, meta) in enumerate(wanted.items()):
+        for bid, meta in wanted.items():
             if bid not in self.tiles:
                 tile = ScreenTile(bid, meta["kind"],
                                   meta.get("title", bid),
