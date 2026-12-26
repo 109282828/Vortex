@@ -1,12 +1,13 @@
 from __future__ import annotations
-import json, os, shutil, subprocess, sys, time
+import json, os, shutil, time
 from pathlib import Path
 from typing import Optional
 from core.logger import get_logger
 
 log = get_logger("vortex.bootstrap")
 
-APP_DIR = Path(os.environ.get("APPDATA", str(Path.home()))) / "VortexBots"
+APP_DIR = Path(os.environ.get(
+    "APPDATA", str(Path.home()))) / "VortexBots"
 MARKER = APP_DIR / "bootstrap.json"
 
 
@@ -22,7 +23,8 @@ def _load_marker() -> dict:
 def _save_marker(data: dict) -> None:
     APP_DIR.mkdir(parents=True, exist_ok=True)
     tmp = MARKER.with_suffix(".tmp")
-    tmp.write_text(json.dumps(data, ensure_ascii=False, indent=2), "utf-8")
+    tmp.write_text(json.dumps(data, ensure_ascii=False,
+                              indent=2), "utf-8")
     tmp.replace(MARKER)
 
 
@@ -31,9 +33,9 @@ def _which(name: str) -> Optional[str]:
 
 
 def ensure_python_deps() -> bool:
-    """Только проверка импортов, без pip install."""
-    need = ["playwright", "moviepy", "PIL", "psutil", "cryptography",
-            "requests", "imageio_ffmpeg", "yt_dlp", "pyttsx3", "PyQt6"]
+    need = ["playwright", "moviepy", "PIL", "psutil",
+            "cryptography", "requests", "imageio_ffmpeg",
+            "yt_dlp", "pyttsx3", "PyQt6", "zoneinfo"]
     missing = []
     for mod in need:
         try:
@@ -48,16 +50,18 @@ def ensure_python_deps() -> bool:
 
 
 def ensure_playwright_browsers() -> dict:
-    """Проверяет наличие браузеров, ничего не скачивает."""
     result = {"chromium": False, "firefox": False, "webkit": False}
     try:
         from playwright.sync_api import sync_playwright  # noqa
     except Exception as e:
         log.warning("playwright not importable: %s", e)
         return result
-
     try:
-        base = Path(os.environ.get("LOCALAPPDATA", str(Path.home()))) / "ms-playwright"
+        base_env = os.environ.get("PLAYWRIGHT_BROWSERS_PATH")
+        base = Path(base_env) if base_env else (
+            Path(os.environ.get(
+                "LOCALAPPDATA", str(Path.home())))
+            / "ms-playwright")
         if base.exists():
             for d in base.iterdir():
                 low = d.name.lower()
@@ -74,7 +78,6 @@ def ensure_playwright_browsers() -> dict:
 
 
 def ensure_ffmpeg() -> bool:
-    """Только проверка, без установки."""
     try:
         import imageio_ffmpeg
         exe = imageio_ffmpeg.get_ffmpeg_exe()
@@ -92,36 +95,41 @@ def ensure_ffmpeg() -> bool:
 
 
 def ensure_xtts() -> bool:
-    """Только проверка, без установки."""
     try:
         import torch  # noqa
         from TTS.api import TTS  # noqa
         log.info("bootstrap: xtts available")
         return True
     except Exception:
-        log.info("bootstrap: xtts not installed (optional) — will use SAPI")
+        log.info("bootstrap: xtts not installed (optional)")
         return False
 
 
 def ensure_ollama() -> dict:
-    """Только проверка локальной Ollama, без winget и ollama pull."""
     state = {"installed": False, "model": False}
     try:
         import requests
-        r = requests.get("http://localhost:11434/api/tags", timeout=2)
+        r = requests.get("http://localhost:11434/api/tags",
+                         timeout=5)
         if r.status_code == 200:
             state["installed"] = True
-            models = [m.get("name") for m in (r.json().get("models") or [])]
-            if any(m.startswith("llama3") or m.startswith("qwen") or
-                   m.startswith("mistral") or m.startswith("phi")
+            models = [m.get("name")
+                      for m in (r.json().get("models") or [])
+                      if m.get("name")]
+            if any(m.startswith("llama3")
+                   or m.startswith("qwen")
+                   or m.startswith("mistral")
+                   or m.startswith("phi")
                    for m in models):
                 state["model"] = True
-            log.info("bootstrap: ollama installed=%s model=%s",
-                     state["installed"], state["model"])
+            log.info(
+                "bootstrap: ollama installed=%s model=%s",
+                state["installed"], state["model"])
             return state
     except Exception:
         pass
-    log.warning("bootstrap: ollama NOT reachable on localhost:11434")
+    log.warning("bootstrap: ollama NOT reachable on "
+                "localhost:11434")
     return state
 
 
