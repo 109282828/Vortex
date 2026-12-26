@@ -1,23 +1,18 @@
 from __future__ import annotations
-import json
 from pathlib import Path
 from typing import Callable, Optional
 
-from PyQt6.QtCore import Qt, QUrl, QObject, pyqtSignal, pyqtSlot
+from PyQt6.QtCore import QObject, QUrl, pyqtSignal, pyqtSlot
 from PyQt6.QtGui import QIcon
+from PyQt6.QtWebChannel import QWebChannel
 from PyQt6.QtWebEngineCore import QWebEngineSettings
 from PyQt6.QtWebEngineWidgets import QWebEngineView
-from PyQt6.QtWebChannel import QWebChannel
 from PyQt6.QtWidgets import QMainWindow, QWidget, QVBoxLayout
 
 from config.store import app_dir
 
 
 class WebBridge(QObject):
-    """Мост Python ↔ JS. JS вызывает методы с @pyqtSlot,
-    Python шлёт сигналы в JS."""
-
-    # Python → JS
     botsChanged = pyqtSignal(str)
     statusChanged = pyqtSignal(str)
     logLine = pyqtSignal(str)
@@ -26,8 +21,11 @@ class WebBridge(QObject):
     codeRequested = pyqtSignal(str)
     configChanged = pyqtSignal(str)
     accountsChanged = pyqtSignal(str)
+    modulesChanged = pyqtSignal(str)
+    timeseriesChanged = pyqtSignal(str)
+    actionsChanged = pyqtSignal(str)
+    agentChanged = pyqtSignal(str)
 
-    # JS → Python
     startRequested = pyqtSignal()
     stopRequested = pyqtSignal()
     restartRequested = pyqtSignal()
@@ -37,49 +35,59 @@ class WebBridge(QObject):
     configSaveRequested = pyqtSignal(str)
     configGetRequested = pyqtSignal()
     accountsGetRequested = pyqtSignal()
+    requestKpisRequested = pyqtSignal()
+    requestModulesRequested = pyqtSignal()
+    requestTimeseriesRequested = pyqtSignal(int)
+    requestActionsRequested = pyqtSignal()
+    requestLogsRequested = pyqtSignal()
+    agentRunRequested = pyqtSignal(str)
+    agentStopRequested = pyqtSignal()
+    analyticsExportRequested = pyqtSignal()
 
     def __init__(self, parent=None):
         super().__init__(parent)
         self._code_cb: Optional[Callable[[str], None]] = None
 
-    # ---------- JS → Python ----------
-
     @pyqtSlot()
-    def startAll(self):
-        self.startRequested.emit()
-
+    def startAll(self): self.startRequested.emit()
     @pyqtSlot()
-    def stopAll(self):
-        self.stopRequested.emit()
-
+    def stopAll(self): self.stopRequested.emit()
     @pyqtSlot()
-    def restartAll(self):
-        self.restartRequested.emit()
-
+    def restartAll(self): self.restartRequested.emit()
     @pyqtSlot(str, str)
     def addTikTok(self, login: str, password: str):
         self.tiktokAddRequested.emit(login, password)
-
     @pyqtSlot(str)
     def addTrading(self, email: str):
         self.tradingAddRequested.emit(email)
-
     @pyqtSlot(str, str)
     def removeAccount(self, kind: str, account_id: str):
         self.removeAccountRequested.emit(kind, account_id)
-
     @pyqtSlot(str)
     def saveConfig(self, payload: str):
         self.configSaveRequested.emit(payload)
-
     @pyqtSlot()
-    def getConfig(self):
-        self.configGetRequested.emit()
-
+    def getConfig(self): self.configGetRequested.emit()
     @pyqtSlot()
-    def getAccounts(self):
-        self.accountsGetRequested.emit()
-
+    def getAccounts(self): self.accountsGetRequested.emit()
+    @pyqtSlot()
+    def requestKpis(self): self.requestKpisRequested.emit()
+    @pyqtSlot()
+    def requestModules(self): self.requestModulesRequested.emit()
+    @pyqtSlot(int)
+    def requestTimeseries(self, days: int):
+        self.requestTimeseriesRequested.emit(int(days))
+    @pyqtSlot()
+    def requestActions(self): self.requestActionsRequested.emit()
+    @pyqtSlot()
+    def requestLogs(self): self.requestLogsRequested.emit()
+    @pyqtSlot(str)
+    def agentRun(self, task: str):
+        self.agentRunRequested.emit(task)
+    @pyqtSlot()
+    def agentStop(self): self.agentStopRequested.emit()
+    @pyqtSlot()
+    def analyticsExport(self): self.analyticsExportRequested.emit()
     @pyqtSlot(str)
     def submitCode(self, code: str):
         cb = self._code_cb
@@ -90,19 +98,14 @@ class WebBridge(QObject):
             except Exception:
                 pass
 
-    # ---------- Python → JS helpers ----------
-
     def set_code_callback(self, cb: Optional[Callable[[str], None]]):
         self._code_cb = cb
-
-    def ask_code(self, prompt: str):
-        self.codeRequested.emit(prompt)
 
 
 class Shell(QMainWindow):
     def __init__(self):
         super().__init__()
-        self.setWindowTitle("Vortex")
+        self.setWindowTitle("Vortex 2.0.0")
         self.resize(1600, 1000)
         self.setMinimumSize(1280, 800)
         ico = app_dir() / "VortexBots.ico"
@@ -113,19 +116,11 @@ class Shell(QMainWindow):
 
         self.view = QWebEngineView(self)
         s = self.view.settings()
-        s.setAttribute(
-            QWebEngineSettings.WebAttribute.LocalContentCanAccessRemoteUrls,
-            True)
-        s.setAttribute(
-            QWebEngineSettings.WebAttribute.LocalContentCanAccessFileUrls,
-            True)
-        s.setAttribute(
-            QWebEngineSettings.WebAttribute.JavascriptEnabled, True)
-        s.setAttribute(
-            QWebEngineSettings.WebAttribute.WebGLEnabled, True)
-        s.setAttribute(
-            QWebEngineSettings.WebAttribute.Accelerated2dCanvasEnabled,
-            True)
+        s.setAttribute(QWebEngineSettings.WebAttribute.LocalContentCanAccessRemoteUrls, True)
+        s.setAttribute(QWebEngineSettings.WebAttribute.LocalContentCanAccessFileUrls, True)
+        s.setAttribute(QWebEngineSettings.WebAttribute.JavascriptEnabled, True)
+        s.setAttribute(QWebEngineSettings.WebAttribute.WebGLEnabled, True)
+        s.setAttribute(QWebEngineSettings.WebAttribute.Accelerated2dCanvasEnabled, True)
 
         self.channel = QWebChannel(self.view.page())
         self.channel.registerObject("bridge", self.bridge)
@@ -137,8 +132,7 @@ class Shell(QMainWindow):
         lay.addWidget(self.view)
         self.setCentralWidget(host)
 
-        web_dir = Path(__file__).resolve().parent / "web"
-        index = web_dir / "index.html"
+        index = Path(__file__).resolve().parent / "web" / "index.html"
         self.view.load(QUrl.fromLocalFile(str(index)))
 
     def set_status(self, text: str) -> None:
