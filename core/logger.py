@@ -1,26 +1,46 @@
 from __future__ import annotations
-import logging, logging.handlers
+import logging, logging.handlers, os
+from pathlib import Path
 from config.store import app_dir
 
-LOG_DIR = app_dir() / "logs"
-LOG_DIR.mkdir(parents=True, exist_ok=True)
+try:
+    LOG_DIR = app_dir() / "logs"
+    LOG_DIR.mkdir(parents=True, exist_ok=True)
+except Exception:
+    LOG_DIR = Path(os.environ.get(
+        "TEMP", str(Path.home()))) / "VortexBots" / "logs"
+    LOG_DIR.mkdir(parents=True, exist_ok=True)
+
 LOG_FILE = LOG_DIR / "vortex.log"
 
 _FMT = "%(asctime)s | %(levelname)-7s | %(name)-18s | %(message)s"
+
+
+def _build_handlers():
+    handlers = []
+    try:
+        fh = logging.handlers.RotatingFileHandler(
+            LOG_FILE, maxBytes=10 * 1024 * 1024,
+            backupCount=5, encoding="utf-8")
+        fh.setFormatter(logging.Formatter(_FMT))
+        handlers.append(fh)
+    except Exception:
+        pass
+    try:
+        sh = logging.StreamHandler()
+        sh.setFormatter(logging.Formatter(_FMT))
+        handlers.append(sh)
+    except Exception:
+        pass
+    return handlers
 
 
 def get_logger(name: str = "vortex") -> logging.Logger:
     root = logging.getLogger("vortex")
     if not root.handlers:
         root.setLevel(logging.INFO)
-        fh = logging.handlers.RotatingFileHandler(
-            LOG_FILE, maxBytes=10 * 1024 * 1024,
-            backupCount=5, encoding="utf-8")
-        fh.setFormatter(logging.Formatter(_FMT))
-        sh = logging.StreamHandler()
-        sh.setFormatter(logging.Formatter(_FMT))
-        root.addHandler(fh)
-        root.addHandler(sh)
+        for h in _build_handlers():
+            root.addHandler(h)
         root.propagate = False
     logger = logging.getLogger(name)
     logger.setLevel(logging.NOTSET)
