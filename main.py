@@ -51,8 +51,21 @@ def _run_loop(loop: asyncio.AbstractEventLoop) -> None:
 def make_ask_code(loop: asyncio.AbstractEventLoop):
     async def ask_code(prompt: str) -> str:
         fut = loop.create_future()
-        bridge.code_requested.emit(prompt, fut)
-        return await fut
+
+        def _emit():
+            bridge.code_requested.emit(prompt, fut)
+        try:
+            loop.call_soon_threadsafe(_emit)
+        except Exception:
+            if not fut.done():
+                fut.set_result("")
+            return ""
+        try:
+            return await asyncio.wait_for(fut, timeout=180)
+        except asyncio.TimeoutError:
+            if not fut.done():
+                fut.set_result("")
+            return ""
     return ask_code
 
 
@@ -79,7 +92,8 @@ class VortexApp:
 
         self.shell = Shell()
         if (APP_DIR / "VortexBots.ico").exists():
-            self.shell.setWindowIcon(QIcon(str(APP_DIR / "VortexBots.ico")))
+            self.shell.setWindowIcon(
+                QIcon(str(APP_DIR / "VortexBots.ico")))
 
         self.main_page = MainPage(manager=self.manager)
         self.settings_page = SettingsPage()
@@ -123,7 +137,8 @@ class VortexApp:
     def _run_bootstrap_async(self) -> None:
         def worker():
             if not is_bootstrapped():
-                self.shell.set_status("first-run setup: deps, browsers, ffmpeg…")
+                self.shell.set_status(
+                    "first-run setup: check deps, browsers, ffmpeg…")
                 try:
                     ensure_all(self.cfg)
                 except Exception as e:
@@ -137,7 +152,8 @@ class VortexApp:
                     llm.ensure_installed()
                     llm.ensure_model()
                 if llm.available():
-                    log.info("[bootstrap] LLM ready: %s", llm.provider[2])
+                    log.info("[bootstrap] LLM ready: %s",
+                             llm.provider[2])
             except Exception as e:
                 log.warning("[bootstrap] LLM: %s", e)
             self._autostart_if_ready()
@@ -168,9 +184,10 @@ class VortexApp:
                             DATA_DIR, ask_code=ask,
                             selectors=self.selectors)
             bot._gen = self.generator
-            self.manager.register(BotTask(
-                f"tiktok:{acc['id']}", "tiktok",
-                self._asyncio_runner(bot)))
+            task = BotTask(f"tiktok:{acc['id']}", "tiktok",
+                           self._asyncio_runner(bot))
+            task.engine = browser.engine
+            self.manager.register(task)
 
         for acc in self.tr_store.accounts:
             engine = pick_engine(f"trading:{acc['id']}")
@@ -180,18 +197,21 @@ class VortexApp:
             bot = TradingBot(acc["id"], self.cfg["trading"], browser,
                              DATA_DIR, creds, ask_code=ask,
                              selectors=self.selectors)
-            self.manager.register(BotTask(
-                f"trading:{acc['id']}", "trading",
-                self._asyncio_runner(bot)))
+            task = BotTask(f"trading:{acc['id']}", "trading",
+                           self._asyncio_runner(bot))
+            task.engine = browser.engine
+            self.manager.register(task)
 
         bots = self.manager.list_bots()
-        self.screen_page.set_bots([
-            {"id": b["bot_id"], "kind": b["kind"],
-             "title": b["bot_id"].split(":", 1)[-1],
-             "engine": getattr(
-                 self.manager._tasks.get(b["bot_id"]), "engine", "")}
-            for b in bots
-        ])
+        tiles = []
+        for b in bots:
+            task = self.manager._tasks.get(b["bot_id"])
+            engine = getattr(task, "engine", "") if task else ""
+            tiles.append({
+                "id": b["bot_id"], "kind": b["kind"],
+                "title": b["bot_id"].split(":", 1)[-1],
+                "engine": engine})
+        self.screen_page.set_bots(tiles)
 
         if bots and not self._autostarted:
             QTimer.singleShot(1500, self._autostart_if_ready)
@@ -208,15 +228,18 @@ class VortexApp:
 
     def start_all(self) -> None:
         self.shell.set_status("starting bots…")
-        threading.Thread(target=self.manager.start_all, daemon=True).start()
+        threading.Thread(target=self.manager.start_all,
+                         daemon=True).start()
 
     def stop_all(self) -> None:
         self.shell.set_status("stopping bots…")
-        threading.Thread(target=self.manager.stop_all, daemon=True).start()
+        threading.Thread(target=self.manager.stop_all,
+                         daemon=True).start()
 
     def restart_all(self) -> None:
         self.shell.set_status("restarting bots…")
-        threading.Thread(target=self.manager.restart_all, daemon=True).start()
+        threading.Thread(target=self.manager.restart_all,
+                         daemon=True).start()
 
     def _on_settings_saved(self) -> None:
         self.cfg = cfg_store.load()
@@ -262,13 +285,15 @@ def main() -> int:
     app.aboutToQuit.connect(vortex.shutdown)
 
     def _handle_code(prompt: str, fut):
-        code, ok = QInputDialog.getText(None, "Код подтверждения", prompt)
+        code, ok = QInputDialog.getText(
+            None, "Код подтверждения", prompt)
         if not ok:
             code = ""
         if not fut.done():
             fut.set_result(code)
     bridge.code_requested.connect(
-        lambda p, f: QTimer.singleShot(0, lambda: _handle_code(p, f)))
+        lambda p, f: QTimer.singleShot(0,
+                                       lambda: _handle_code(p, f)))
 
     return app.exec()
 
