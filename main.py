@@ -5,6 +5,7 @@ from pathlib import Path
 os.environ.setdefault("QT_ENABLE_HIGHDPI_SCALING", "1")
 os.environ.setdefault("QT_SCALE_FACTOR_ROUNDING_POLICY", "PassThrough")
 os.environ.setdefault("PYTHONIOENCODING", "utf-8")
+os.environ.setdefault("QTWEBENGINE_CHROMIUM_FLAGS", "--disable-gpu-sandbox")
 
 from PyQt6.QtCore import QTimer, QObject, pyqtSignal
 from PyQt6.QtGui import QIcon
@@ -50,14 +51,22 @@ def _run_loop(loop: asyncio.AbstractEventLoop) -> None:
     loop.run_forever()
 
 
-def make_ask_code(loop: asyncio.AbstractEventLoop):
+def make_ask_code(loop: asyncio.AbstractEventLoop, bridge_obj):
     async def ask_code(prompt: str) -> str:
         fut = loop.create_future()
 
-        def _emit():
-            bridge.code_requested.emit(prompt, fut)
+        def _on_submit(code: str):
+            if not fut.done():
+                try:
+                    loop.call_soon_threadsafe(
+                        fut.set_result, code or "")
+                except Exception:
+                    pass
+
         try:
-            loop.call_soon_threadsafe(_emit)
+            bridge_obj.set_code_callback(_on_submit)
+            loop.call_soon_threadsafe(
+                bridge_obj.codeRequested.emit, prompt)
         except Exception:
             if not fut.done():
                 fut.set_result("")
@@ -93,18 +102,23 @@ class VortexApp:
         self.shell = Shell()
         self.bridge = self.shell.bridge
 
+        # web → python
         self.bridge.startRequested.connect(self.start_all)
         self.bridge.stopRequested.connect(self.stop_all)
         self.bridge.restartRequested.connect(self.restart_all)
         self.bridge.tiktokAddRequested.connect(self._add_tiktok)
         self.bridge.tradingAddRequested.connect(self._add_trading)
-        self.bridge.removeAccountRequested.connect(self._remove_account)
+        self.bridge.removeAccountRequested.connect(
+            self._remove_account)
         self.bridge.configSaveRequested.connect(self._save_cfg)
         self.bridge.configGetRequested.connect(self._send_cfg)
-        self.bridge.accountsGetRequested.connect(self._send_accounts)
+        self.bridge.accountsGetRequested.connect(
+            self._send_accounts)
 
-        self._code_future = None
-        self.bridge.codeRequested.connect(self._on_code_requested)
+        # лог → web (последние строки)
+        self._log_buf: list[str] = []
+        self._log_path = DATA_DIR.parent / "logs" / "vortex.log"
+        self._last_log_size = 0
 
         self._rebuild_bots()
         self._send_accounts()
@@ -124,7 +138,8 @@ class VortexApp:
     def _run_bootstrap_async(self) -> None:
         def worker():
             if not is_bootstrapped():
-                self.shell.set_status("check deps, browsers, ffmpeg…")
+                self.shell.set_status(
+                    "check deps, browsers, ffmpeg…")
                 try:
                     ensure_all(self.cfg)
                 except Exception as e:
@@ -162,18 +177,16 @@ class VortexApp:
 
     # ---------- bridge handlers ----------
 
-    def _on_code_requested(self, prompt: str) -> None:
-        # код запрашивается из web-UI; ответ придёт через bridge.submitCode
-        log.info("code requested: %s", prompt)
-
     def _send_accounts(self) -> None:
         payload = {
             "tiktok": [
-                {"id": a["id"], "login": a.get("login", ""),
+                {"id": a["id"],
+                 "login": a.get("login", ""),
                  "topic": a.get("topic", "auto")}
                 for a in self.tt_store.accounts],
             "trading": [
-                {"id": a["id"], "email": a.get("email", ""),
+                {"id": a["id"],
+                 "email": a.get("email", ""),
                  "demo": a.get("demo", True)}
                 for a in self.tr_store.accounts],
         }
@@ -204,16 +217,20 @@ class VortexApp:
         def run():
             try:
                 adder = TikTokAdder(
-                    self.tt_store, make_ask_code(self.loop))
+                    self.tt_store,
+                    make_ask_code(self.loop, self.bridge))
                 fut = asyncio.run_coroutine_threadsafe(
-                    adder.add_account(login, password, {}), self.loop)
+                    adder.add_account(login, password, {}),
+                    self.loop)
                 acc = fut.result()
                 self._send_accounts()
                 self._rebuild_bots()
-                self.shell.set_status(f"tiktok added: {acc['id']}")
+                self.shell.set_status(
+                    f"tiktok added: {acc['id']}")
             except Exception as e:
                 log.error("add tiktok: %s", e)
-                self.shell.set_status(f"tiktok error: {e}")
+                self.shell.set_status(
+                    f"tiktok error: {e}")
         threading.Thread(target=run, daemon=True).start()
 
     def _add_trading(self, email: str) -> None:
@@ -221,12 +238,14 @@ class VortexApp:
             acc = self.tr_store.add(email, demo=True)
             self._send_accounts()
             self._rebuild_bots()
-            self.shell.set_status(f"trading added: {acc['id']}")
+            self.shell.set_status(
+                f"trading added: {acc['id']}")
         except Exception as e:
             log.error("add trading: %s", e)
             self.shell.set_status(f"trading error: {e}")
 
-    def _remove_account(self, kind: str, account_id: str) -> None:
+    def _remove_account(self, kind: str,
+                        account_id: str) -> None:
         try:
             if kind == "tiktok":
                 self.tt_store.remove(account_id)
@@ -243,7 +262,7 @@ class VortexApp:
         for bid in list(self.manager.list_bots()):
             self.manager.unregister(bid)
 
-        ask = make_ask_code(self.loop)
+        ask = make_ask_code(self.loop, self.bridge)
 
         for acc in self.tt_store.accounts:
             engine = pick_engine(f"tiktok:{acc['id']}")
@@ -276,8 +295,8 @@ class VortexApp:
 
     def _asyncio_runner(self, bot):
         def runner():
-            fut = asyncio.run_coroutine_threadsafe(bot.run(),
-                                                   self.loop)
+            fut = asyncio.run_coroutine_threadsafe(
+                bot.run(), self.loop)
             try:
                 fut.result()
             except Exception as e:
@@ -291,7 +310,8 @@ class VortexApp:
         payload = []
         for b in bots:
             task = self.manager._tasks.get(b["bot_id"])
-            engine = getattr(task, "engine", "") if task else ""
+            engine = getattr(task, "engine", "") if task \
+                else ""
             payload.append({
                 "id": b["bot_id"], "kind": b["kind"],
                 "alive": b.get("alive", False),
@@ -336,10 +356,33 @@ class VortexApp:
         self.bridge.kpisChanged.emit(
             json.dumps(payload, ensure_ascii=False))
 
+    def _tail_log(self, lines: int = 30) -> None:
+        try:
+            if not self._log_path.exists():
+                return
+            size = self._log_path.stat().st_size
+            if size == self._last_log_size:
+                return
+            self._last_log_size = size
+            with self._log_path.open(
+                    "r", encoding="utf-8",
+                    errors="ignore") as f:
+                buf = f.readlines()[-lines:]
+            for line in buf:
+                line = line.rstrip()
+                if line and line not in self._log_buf:
+                    self._log_buf.append(line)
+                    self.bridge.logLine.emit(line)
+            if len(self._log_buf) > 400:
+                self._log_buf = self._log_buf[-300:]
+        except Exception:
+            pass
+
     def _tick_ui(self) -> None:
         try:
             self._send_bots()
             self._send_kpis()
+            self._tail_log()
         except Exception:
             pass
 
