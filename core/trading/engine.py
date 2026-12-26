@@ -1,0 +1,359 @@
+from __future__ import annotations
+import asyncio, json, random, re, time
+from pathlib import Path
+from typing import Optional, Callable, Awaitable
+from core.logger import get_logger
+from core.browser import BotBrowser
+from core.stealth import (gauss_pause, human_click, human_move,
+                          human_scroll, human_type, human_delay)
+
+log = get_logger("vortex.trading")
+
+class TradingBot:
+    def __init__(self, account_id: str, cfg: dict, browser: BotBrowser,
+                 state_dir: Path, creds: dict,
+                 ask_code: Optional[Callable[[str], Awaitable[str]]] = None):
+        self.account_id = account_id
+        self.cfg = cfg
+        self.browser = browser
+        self.state_dir = state_dir
+        self.creds = creds                 # {"email": "...", "password": "..."}
+        self.ask_code = ask_code           # callback: запрос кода у Сэма
+        self.state_file = state_dir / f"trading_{account_id}.json"
+        self.state = self._load_state()
+        self._stop = False
+        self._last_trade_ts = 0.0
+
+    # ---------- state ----------
+
+    def _load_state(self) -> dict:
+        if self.state_file.exists():
+            try:
+                return json.loads(self.state_file.read_text("utf-8"))
+            except Exception:
+                pass
+        return {"lessons": [], "trades": [], "balance": 0.0,
+                "demo": True, "logged_in": False}
+
+    def _save_state(self) -> None:
+        self.state_dir.mkdir(parents=True, exist_ok=True)
+        tmp = self.state_file.with_suffix(".tmp")
+        tmp.write_text(json.dumps(self.state, ensure_ascii=False, indent=2),
+                       "utf-8")
+        tmp.replace(self.state_file)
+
+    def stop(self) -> None:
+        self._stop = True
+
+    # ---------- lifecycle ----------
+
+    async def run(self) -> None:
+        await self.browser.start()
+        log.info("[%s] trading bot up", self.account_id)
+        try:
+            await self._login_flow()
+            while not self._stop:
+                try:
+                    await self._trade_tick()
+                except Exception as e:
+                    log.error("[%s] trade tick: %s", self.account_id, e)
+                    self._learn("trade_tick", str(e), "retry after backoff")
+                    await asyncio.sleep(random.uniform(4, 12))
+        finally:
+            await self.browser.close()
+
+    def _learn(self, where: str, err: str, fix: str) -> None:
+        self.state["lessons"].append(
+            {"ts": time.time(), "where": where, "err": err[:200],
+             "fix": fix})
+        self.state["lessons"] = self.state["lessons"][-100:]
+        self._save_state()
+
+    # ---------- login ----------
+
+    async def _login_flow(self) -> None:
+        page = self.browser.page
+        await page.goto(self.cfg["site"], wait_until="domcontentloaded",
+                        timeout=60000)
+        await asyncio.sleep(random.uniform(2.5, 5.0))
+        # «Начать торговать»
+        btn = await self._find_any([
+            'button:has-text("Начать торговать")',
+            'a:has-text("Начать торговать")',
+            '[data-testid="start-trade"]',
+        ])
+        if btn:
+            await self._click_el(btn)
+            await asyncio.sleep(random.uniform(1.5, 3.0))
+        # модалка: почта + галочка + продолжить
+        email_in = await self._find_any([
+            'input[type="email"]', 'input[name="email"]',
+            'input[placeholder*="mail" i]',
+        ])
+        if not email_in:
+            # уже залогинены
+            self.state["logged_in"] = True
+            self._save_state()
+            return
+        await email_in.click()
+        await human_type(page, self.creds["email"])
+        await asyncio.sleep(human_delay(0.4, 0.2))
+        cb = await self._find_any([
+            'input[type="checkbox"]',
+            '[role="checkbox"]',
+            'label:has-text("политик")',
+        ])
+        if cb:
+            await self._click_el(cb)
+            await asyncio.sleep(human_delay(0.3, 0.15))
+        cont = await self._find_any([
+            'button:has-text("Продолжить")',
+            'button[type="submit"]',
+            '[data-testid="continue"]',
+        ])
+        if cont:
+            await self._click_el(cont)
+            await asyncio.sleep(random.uniform(1.5, 3.0))
+        # запрос кода у Сэма
+        if self.ask_code:
+            code = await self.ask_code(f"BinoDex код для {self.creds['email']}")
+            code_inputs = await page.query_selector_all(
+                'input[inputmode="numeric"], input[maxlength="1"]')
+            if len(code_inputs) >= 4:
+                for i, ch in enumerate(code.strip()[:len(code_inputs)]):
+                    await code_inputs[i].click()
+                    await page.keyboard.type(ch)
+                    await asyncio.sleep(random.uniform(0.08, 0.22))
+            else:
+                inp = await self._find_any([
+                    'input[name="code"]', 'input[placeholder*="код" i]',
+                    'input[autocomplete="one-time-code"]',
+                ])
+                if inp:
+                    await inp.click()
+                    await human_type(page, code)
+        await asyncio.sleep(random.uniform(2.5, 5.0))
+        self.state["logged_in"] = True
+        self._save_state()
+        log.info("[%s] login flow done", self.account_id)
+
+    # ---------- trade tick ----------
+
+    async def _trade_tick(self) -> None:
+        page = self.browser.page
+        await self._dismiss_ads()
+        await self._ensure_pair()
+        await self._maybe_topup_demo()
+        await self._set_amount_pct()
+        await self._set_expiry_30()
+        direction = await self._detect_direction()
+        if direction is None:
+            await asyncio.sleep(random.uniform(1.5, 3.5))
+            return
+        await self._open_trade(direction)
+        # пауза-«усталость» между сделками
+        await asyncio.sleep(gauss_pause(8000, 45000, 0.35))
+
+    async def _dismiss_ads(self) -> None:
+        page = self.browser.page
+        for sel in ['button:has-text("Закрыть")',
+                    '[aria-label="Close"]', '[data-testid="ad-close"]',
+                    'div[role="dialog"] button[aria-label*="close" i]']:
+            el = await page.query_selector(sel)
+            if el and await el.is_visible():
+                try:
+                    await self._click_el(el)
+                    await asyncio.sleep(random.uniform(0.4, 1.2))
+                except Exception:
+                    pass
+
+    async def _ensure_pair(self) -> None:
+        page = self.browser.page
+        # плюсик возле BTC → USD/JPY OTC
+        plus = await self._find_any([
+            'button[aria-label*="добав" i]',
+            '[data-testid="add-pair"]',
+            'button:has-text("+")',
+        ])
+        if plus:
+            await self._click_el(plus)
+            await asyncio.sleep(random.uniform(0.8, 1.8))
+            target = await self._find_any([
+                'text=USD/JPY OTC',
+                '[data-testid="pair-USDJPY-OTC"]',
+                'div:has-text("USD/JPY OTC")',
+            ])
+            if target:
+                await self._click_el(target)
+                await asyncio.sleep(random.uniform(0.8, 1.6))
+
+    async def _maybe_topup_demo(self) -> None:
+        if not self.state["demo"]:
+            return
+        bal = await self._read_balance()
+        if bal is not None and bal >= 1000:
+            return
+        page = self.browser.page
+        try:
+            amt = await self._find_any([
+                'input[name="amount"]', 'input[placeholder*="сумма" i]'])
+            if amt:
+                await amt.click()
+                await page.keyboard.press("Control+A")
+                await page.keyboard.press("Backspace")
+                await human_type(page, str(self.cfg["demo_topup"]))
+                await asyncio.sleep(human_delay(0.3, 0.15))
+                btn = await self._find_any([
+                    'button:has-text("Пополнить")',
+                    '[data-testid="topup"]'])
+                if btn:
+                    await self._click_el(btn)
+                    await asyncio.sleep(random.uniform(1.0, 2.5))
+                    log.info("[%s] demo topup", self.account_id)
+        except Exception as e:
+            self._learn("topup", str(e), "skip topup")
+
+    async def _set_amount_pct(self) -> None:
+        page = self.browser.page
+        bal = await self._read_balance()
+        if bal is None:
+            return
+        amount = round(bal * self.cfg["trade_pct"], 2)
+        amount = max(1.0, amount)
+        inp = await self._find_any([
+            'input[name="amount"]', 'input[data-testid="amount"]',
+            'input[placeholder*="сумма" i]'])
+        if not inp:
+            return
+        await inp.click()
+        await page.keyboard.press("Control+A")
+        await page.keyboard.press("Backspace")
+        await human_type(page, f"{amount:.2f}")
+
+    async def _set_expiry_30(self) -> None:
+        page = self.browser.page
+        sel = await self._find_any([
+            '[data-testid="expiry"]', 'button:has-text("30-е")',
+            'button:has-text("30")'])
+        if sel:
+            await self._click_el(sel)
+            await asyncio.sleep(random.uniform(0.5, 1.2))
+            opt = await self._find_any([
+                'text=30-е', '[data-value="30"]', 'li:has-text("30")'])
+            if opt:
+                await self._click_el(opt)
+                await asyncio.sleep(random.uniform(0.4, 1.0))
+        # проверка таймера закрытия
+        try:
+            txt = await page.inner_text("body")
+            m = re.search(r"(\d{1,2})\s*сек", txt)
+            if m and int(m.group(1)) < self.cfg["min_close_seconds"]:
+                if sel:
+                    await self._click_el(sel)
+                    await asyncio.sleep(random.uniform(0.4, 0.9))
+                    opt = await self._find_any(['text=30-е'])
+                    if opt:
+                        await self._click_el(opt)
+        except Exception:
+            pass
+
+    async def _detect_direction(self) -> Optional[str]:
+        """Смотрим последние свечи/точки: тренд вверх → buy, вниз → sell."""
+        page = self.browser.page
+        try:
+            data = await page.evaluate("""() => {
+                const canvas = document.querySelector('canvas');
+                if (!canvas) return null;
+                const ctx = canvas.getContext('2d');
+                if (!ctx) return null;
+                const w = canvas.width, h = canvas.height;
+                const img = ctx.getImageData(0, 0, w, h).data;
+                let up = 0, down = 0, prevY = null;
+                for (let x = Math.floor(w * 0.55); x < w; x += Math.max(2, Math.floor(w / 200))) {
+                    for (let y = 0; y < h; y++) {
+                        const i = (y * w + x) * 4;
+                        const r = img[i], g = img[i+1], b = img[i+2];
+                        if ((g > 140 && r < 120) || (r > 140 && g < 120)) {
+                            if (prevY !== null) {
+                                if (y < prevY - 2) up++;
+                                else if (y > prevY + 2) down++;
+                            }
+                            prevY = y;
+                            break;
+                        }
+                    }
+                }
+                return {up, down};
+            }""")
+            if not data:
+                return None
+            if data["up"] > data["down"] * 1.15:
+                return "buy"
+            if data["down"] > data["up"] * 1.15:
+                return "sell"
+            return None
+        except Exception as e:
+            self._learn("direction", str(e), "fallback random")
+            return random.choice(["buy", "sell"])
+
+    async def _open_trade(self, direction: str) -> None:
+        page = self.browser.page
+        sels = (['button:has-text("КУПИТЬ")', '[data-testid="buy"]']
+                if direction == "buy"
+                else ['button:has-text("ПРОДАТЬ")', '[data-testid="sell"]'])
+        btn = await self._find_any(sels)
+        if not btn:
+            log.warning("[%s] trade button not found (%s)",
+                        self.account_id, direction)
+            return
+        await self._click_el(btn)
+        await asyncio.sleep(random.uniform(0.8, 1.6))
+        self._last_trade_ts = time.time()
+        self.state["trades"].append({
+            "ts": self._last_trade_ts, "dir": direction,
+            "pair": self.cfg["pair"],
+            "pct": self.cfg["trade_pct"],
+        })
+        self.state["trades"] = self.state["trades"][-200:]
+        self._save_state()
+        log.info("[%s] trade %s", self.account_id, direction)
+
+    async def _read_balance(self) -> Optional[float]:
+        page = self.browser.page
+        try:
+            txt = await page.inner_text("body")
+            m = re.search(r"(\d[\d\s]{2,})\s*[₽$]", txt)
+            if m:
+                return float(m.group(1).replace(" ", "").replace("\u00a0", ""))
+        except Exception:
+            pass
+        return None
+
+    # ---------- helpers ----------
+
+    async def _find_any(self, selectors: list[str]):
+        page = self.browser.page
+        for s in selectors:
+            try:
+                el = await page.query_selector(s)
+                if el and await el.is_visible():
+                    return el
+            except Exception:
+                continue
+        return None
+
+    async def _click_el(self, el) -> None:
+        page = self.browser.page
+        try:
+            box = await el.bounding_box()
+            if box:
+                await human_click(page,
+                                  box["x"] + box["width"] / 2,
+                                  box["y"] + box["height"] / 2)
+            else:
+                await el.click()
+        except Exception:
+            try:
+                await el.click()
+            except Exception:
+                pass
