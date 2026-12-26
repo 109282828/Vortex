@@ -13,6 +13,9 @@ from core.stealth import (gauss_pause, human_click, human_move,
 from core.tiktok import schedule as sched
 from core.llm import LLM
 from core.planner import planner
+from core.learner import learner
+from core.strategist import strategist
+from core.curiosity import curiosity
 from ui.pages.screen_page import bus as frame_bus
 
 log = get_logger("vortex.tiktok")
@@ -39,15 +42,14 @@ class TikTokBot:
         self._llm = LLM(cfg.get("llm") or {})
         self._topics_cache: list[str] = []
 
-    def _topics(self) -> list[str]:
-        if self._topics_cache:
-            return self._topics_cache
+    # ---------- topics (auto) ----------
+
+    def _base_topics(self) -> list[str]:
         cfg_topics = self.cfg.get("topics") or []
-        auto = (not cfg_topics) or \
-            any(str(t).lower() == "auto" for t in cfg_topics)
+        auto = (not cfg_topics) or any(
+            str(t).lower() == "auto" for t in cfg_topics)
         if not auto:
-            self._topics_cache = [str(t) for t in cfg_topics]
-            return self._topics_cache
+            return [str(t) for t in cfg_topics]
         topics: list[str] = []
         try:
             trends = self.state.get("trends") or []
@@ -62,15 +64,31 @@ class TikTokBot:
                 tags = self._llm.hashtags(
                     "лёгкий заработок, привычки, мотивация")
                 if tags:
-                    topics = [t.lstrip("#") for t in tags if
-                              t.lstrip("#")]
+                    topics = [t.lstrip("#") for t in tags
+                              if t.lstrip("#")]
             except Exception:
                 pass
         if not topics:
             topics = ["lifestyle", "money", "fitness",
                       "motivation", "habits"]
-        self._topics_cache = topics[:8]
-        return self._topics_cache
+        return topics[:8]
+
+    def _topics(self) -> list[str]:
+        base = self._base_topics()
+        if not base:
+            return []
+        try:
+            best = strategist.tiktok_topic(self._where, base)
+            if best and best in base:
+                if curiosity.maybe_explore():
+                    return random.sample(
+                        base, k=min(3, len(base)))
+                return [best] + [t for t in base if t != best]
+        except Exception:
+            pass
+        return base
+
+    # ---------- state ----------
 
     def _load_state(self) -> dict:
         if self.state_file.exists():
@@ -95,13 +113,16 @@ class TikTokBot:
 
     def _make_captcha(self) -> CaptchaSolver:
         return CaptchaSolver(self.browser, self.state_dir,
-                             ask_code=self._ask_code)
+                             ask_code=self._ask_code,
+                             bot_id=self._where)
 
     def _preload_selectors(self, domain: str) -> None:
         bundles = default_bundles().get(domain, {})
         keys = list(bundles.keys())
         if keys:
             self.sel_sync.preload(domain, keys, bundles)
+
+    # ---------- run ----------
 
     async def run(self) -> None:
         await self.browser.start()
@@ -115,15 +136,23 @@ class TikTokBot:
                     await self._recover()
                     await self._guard_captcha()
                     decision = planner.tiktok_decision(
-                        self.state, self.cfg)
+                        self._where, self.state, self.cfg)
                     if decision == "wait":
                         await self._sleep(30)
+                        continue
+                    if decision == "warmup":
+                        await self._warmup_step()
+                        continue
+                    if decision == "explore":
+                        await self._explore_step()
                         continue
                     await self._tick()
                 except Exception as e:
                     await self._handle_error(e)
         finally:
             await self.browser.close()
+
+    # ---------- guards ----------
 
     async def _guard_captcha(self) -> None:
         if self._captcha is None:
@@ -182,6 +211,8 @@ class TikTokBot:
             log.warning("[%s] screencast failed: %s",
                         self.account_id, e)
 
+    # ---------- main tick ----------
+
     async def _tick(self) -> None:
         if sched.in_sleep_window():
             await self._sleep(300)
@@ -207,9 +238,14 @@ class TikTokBot:
         while time.time() < end and not self._stop:
             await asyncio.sleep(min(5, end - time.time()))
 
+    # ---------- warmup ----------
+
     async def _warmup_step(self) -> None:
         page = self.browser.page
-        topic = random.choice(self._topics())
+        topics = self._topics()
+        if not topics:
+            return
+        topic = random.choice(topics)
         await self._open_search(topic)
         for _ in range(random.randint(3, 7)):
             await self._guard_captcha()
@@ -225,15 +261,48 @@ class TikTokBot:
                 await self._follow_current()
             else:
                 await human_scroll(page, prob=0.9)
+            learner.action(self._where, "tt_action", action,
+                           "ok", 1.0)
             await asyncio.sleep(gauss_pause(1500, 9000, 0.5))
+
+    # ---------- explore ----------
+
+    async def _explore_step(self) -> None:
+        topics = self._topics()
+        if not topics:
+            await self._sleep(30)
+            return
+        topic = random.choice(topics)
+        log.info("[%s] explore topic=%s",
+                 self.account_id, topic)
+        await self._open_search(topic)
+        for _ in range(random.randint(2, 5)):
+            await self._guard_captcha()
+            await self._watch_video(random.uniform(3, 10))
+            if random.random() < 0.4:
+                await self._like_current()
+            await human_scroll(self.browser.page, prob=0.6)
+            await asyncio.sleep(gauss_pause(1000, 6000, 0.5))
+
+    # ---------- activity ----------
 
     async def _activity_session(self, mode: str,
                                 active_min: int) -> None:
         end = time.time() + active_min * 60
         while time.time() < end and not self._stop:
+            decision = planner.tiktok_decision(
+                self._where, self.state, self.cfg)
+            if decision == "wait":
+                await self._sleep(15)
+                continue
+            if decision == "explore":
+                await self._explore_step()
+                continue
             if mode == "search":
-                await self._search_round(
-                    random.choice(self._topics()))
+                topics = self._topics()
+                if topics:
+                    await self._search_round(
+                        random.choice(topics))
             elif mode == "recs":
                 await self._recs_round()
             elif mode == "analyze":
@@ -249,6 +318,8 @@ class TikTokBot:
             await self._watch_video(random.uniform(3, 15))
             if random.random() < 0.45:
                 await self._like_current()
+                learner.action(self._where, "tt_action",
+                               "like", "ok", 1.0)
             await human_scroll(page, prob=0.7)
             await asyncio.sleep(gauss_pause(1200, 8000, 0.5))
 
@@ -261,16 +332,26 @@ class TikTokBot:
             await self._watch_video(random.uniform(3, 16))
             if random.random() < 0.35:
                 await self._like_current()
+                learner.action(self._where, "tt_action",
+                               "like", "ok", 1.0)
             if random.random() < 0.06:
-                await self._comment_current(
-                    random.choice(self._topics()))
+                topics = self._topics()
+                if topics:
+                    await self._comment_current(
+                        random.choice(topics))
+                    learner.action(self._where, "tt_action",
+                                   "comment", "ok", 1.0)
             await human_scroll(page, prob=0.85)
             await asyncio.sleep(gauss_pause(1000, 7000, 0.5))
             await self._maybe_publish()
 
     async def _analyze_trends(self) -> None:
         page = self.browser.page
-        topic = random.choice(self._topics())
+        topics = self._topics()
+        if not topics:
+            await self._sleep(30)
+            return
+        topic = random.choice(topics)
         await self._open_search(topic)
         collected = []
         for _ in range(random.randint(5, 10)):
@@ -286,6 +367,8 @@ class TikTokBot:
         self.state["trends"] = self.state["trends"][-200:]
         self._topics_cache = []
         self._save_state()
+        learner.action(self._where, "tt_action", "analyze",
+                       "ok", 1.0)
         log.info("[%s] trends analyzed: %d",
                  self.account_id, len(collected))
 
@@ -303,6 +386,8 @@ class TikTokBot:
         except Exception:
             return None
 
+    # ---------- publish ----------
+
     async def _maybe_publish(self) -> None:
         today = sched.now_msk().strftime("%Y-%m-%d")
         if self.state["posted_date"] != today:
@@ -315,13 +400,20 @@ class TikTokBot:
         if self._gen is None:
             log.warning("[%s] no generator", self.account_id)
             return
-        topic = random.choice(self._topics())
+        topics = self._topics()
+        if not topics:
+            return
+        topic = topics[0]
         video_path = await self._gen.generate(
             account_id=self.account_id, topic=topic,
             trends=self.state["trends"])
         if not video_path:
             return
-        if await self._upload_video(video_path, topic):
+        ok = await self._upload_video(video_path, topic)
+        learner.publish(self._where, topic, ok,
+                        score=1.0 if ok else 0.0,
+                        meta={"video": str(video_path)})
+        if ok:
             self.state["posted_today"] += 1
             self.state["last_pub_ts"] = time.time()
             self._save_state()
@@ -385,10 +477,12 @@ class TikTokBot:
         hooks = ["POV:", "wait for it", "это работает",
                  "попробуй", "секрет", "как это делают"]
         h = random.choice(hooks)
-        topics = self._topics()
+        topics = self._topics() or [topic]
         tags = " ".join(f"#{t}" for t in random.sample(
             topics, k=min(3, len(topics))))
         return f"{h} {topic} {tags}"
+
+    # ---------- navigation / actions ----------
 
     async def _open_search(self, topic: str) -> None:
         page = self.browser.page
