@@ -26,90 +26,85 @@ def _save_marker(data: dict) -> None:
     tmp.replace(MARKER)
 
 
-def _run(cmd: list[str], timeout: int = 600) -> tuple[int, str]:
-    try:
-        p = subprocess.run(cmd, capture_output=True, text=True,
-                           timeout=timeout, encoding="utf-8",
-                           errors="ignore")
-        return p.returncode, (p.stdout or "") + (p.stderr or "")
-    except subprocess.TimeoutExpired:
-        return 124, "timeout"
-    except Exception as e:
-        return 1, str(e)
-
-
 def _which(name: str) -> Optional[str]:
     return shutil.which(name)
 
 
 def ensure_python_deps() -> bool:
-    need = ["playwright", "moviepy", "PIL", "psutil", "cryptography"]
+    """Только проверка импортов, без pip install."""
+    need = ["playwright", "moviepy", "PIL", "psutil", "cryptography",
+            "requests", "imageio_ffmpeg", "yt_dlp", "pyttsx3", "PyQt6"]
     missing = []
     for mod in need:
         try:
-            __import__(mod if mod != "PIL" else "PIL")
+            __import__(mod)
         except Exception:
-            missing.append({"PIL": "Pillow"}.get(mod, mod))
-    if not missing:
-        return True
-    for pkg in missing:
-        rc, _ = _run([sys.executable, "-m", "pip", "install", pkg], timeout=300)
-        log.info("pip install %s rc=%d", pkg, rc)
+            missing.append(mod)
+    if missing:
+        log.warning("bootstrap: missing modules: %s", missing)
+        return False
+    log.info("bootstrap: all python deps present")
     return True
 
 
 def ensure_playwright_browsers() -> dict:
+    """Проверяет наличие браузеров, ничего не скачивает."""
     result = {"chromium": False, "firefox": False, "webkit": False}
     try:
         from playwright.sync_api import sync_playwright  # noqa
     except Exception as e:
         log.warning("playwright not importable: %s", e)
         return result
-    rc, _ = _run([sys.executable, "-m", "playwright", "install",
-                  "chromium", "firefox", "webkit"], timeout=900)
-    log.info("playwright install rc=%d", rc)
-    if rc == 0:
-        result = {"chromium": True, "firefox": True, "webkit": True}
+
+    try:
+        base = Path(os.environ.get("LOCALAPPDATA", str(Path.home()))) / "ms-playwright"
+        if base.exists():
+            for d in base.iterdir():
+                low = d.name.lower()
+                if "chromium" in low:
+                    result["chromium"] = True
+                elif "firefox" in low:
+                    result["firefox"] = True
+                elif "webkit" in low:
+                    result["webkit"] = True
+    except Exception as e:
+        log.warning("browsers check: %s", e)
+    log.info("bootstrap: browsers present: %s", result)
     return result
 
 
 def ensure_ffmpeg() -> bool:
+    """Только проверка, без установки."""
     try:
         import imageio_ffmpeg
         exe = imageio_ffmpeg.get_ffmpeg_exe()
         if exe and Path(exe).exists():
             os.environ["IMAGEIO_FFMPEG_EXE"] = exe
+            log.info("bootstrap: ffmpeg ok: %s", exe)
             return True
     except Exception as e:
         log.warning("imageio-ffmpeg: %s", e)
     if _which("ffmpeg"):
+        log.info("bootstrap: ffmpeg in PATH")
         return True
-    rc, _ = _run([sys.executable, "-m", "pip", "install", "imageio-ffmpeg"], timeout=180)
-    return rc == 0
+    log.warning("bootstrap: ffmpeg NOT found")
+    return False
 
 
 def ensure_xtts() -> bool:
+    """Только проверка, без установки."""
     try:
         import torch  # noqa
         from TTS.api import TTS  # noqa
+        log.info("bootstrap: xtts available")
         return True
     except Exception:
-        pass
-    log.info("installing XTTS (TTS)…")
-    rc, out = _run([sys.executable, "-m", "pip", "install",
-                    "TTS==0.22.0", "torch"], timeout=1800)
-    log.info("pip TTS rc=%d", rc)
-    if rc != 0:
-        log.warning("TTS install failed: %s", out[-200:])
-        return False
-    try:
-        from TTS.api import TTS  # noqa
-        return True
-    except Exception:
+        log.info("bootstrap: xtts not installed (optional) — will use SAPI")
         return False
 
 
 def ensure_ollama() -> dict:
+    """Только проверка локальной Ollama, без winget и ollama pull."""
     state = {"installed": False, "model": False}
     try:
         import requests
@@ -121,45 +116,12 @@ def ensure_ollama() -> dict:
                    m.startswith("mistral") or m.startswith("phi")
                    for m in models):
                 state["model"] = True
+            log.info("bootstrap: ollama installed=%s model=%s",
+                     state["installed"], state["model"])
             return state
     except Exception:
         pass
-    if not _which("ollama"):
-        log.info("Ollama не найдена — ставлю через winget…")
-        _run(["winget", "install", "-e", "--id", "Ollama.Ollama",
-              "--accept-package-agreements",
-              "--accept-source-agreements"], timeout=600)
-    for _ in range(30):
-        try:
-            import requests
-            r = requests.get("http://localhost:11434/api/tags", timeout=2)
-            if r.status_code == 200:
-                state["installed"] = True
-                break
-        except Exception:
-            pass
-        time.sleep(2)
-    if state["installed"] and not state["model"]:
-        log.info("скачиваю модель llama3.1 через ollama…")
-        try:
-            subprocess.Popen(
-                ["ollama", "run", "llama3.1"],
-                stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
-                creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
-        except Exception as e:
-            log.warning("ollama run failed: %s", e)
-        for _ in range(60):
-            time.sleep(5)
-            try:
-                import requests
-                r = requests.get("http://localhost:11434/api/tags", timeout=2)
-                if r.status_code == 200:
-                    models = [m.get("name") for m in (r.json().get("models") or [])]
-                    if any(m.startswith("llama3") for m in models):
-                        state["model"] = True
-                        break
-            except Exception:
-                pass
+    log.warning("bootstrap: ollama NOT reachable on localhost:11434")
     return state
 
 
@@ -177,7 +139,7 @@ def ensure_all(cfg: dict, force: bool = False) -> dict:
         return marker
     t0 = time.time()
     state = {"started": time.time(), "done": False, "steps": {}}
-    log.info("bootstrap: start")
+    log.info("bootstrap: start (check-only mode)")
     state["steps"]["deps"] = ensure_python_deps()
     state["steps"]["browsers"] = ensure_playwright_browsers()
     state["steps"]["ffmpeg"] = ensure_ffmpeg()
