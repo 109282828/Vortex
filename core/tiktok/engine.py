@@ -5,6 +5,8 @@ from typing import Optional
 from core.logger import get_logger
 from core.browser import BotBrowser
 from core.recovery import heal
+from core.captcha import CaptchaSolver
+from core.captcha_external import ExternalSolver
 from core.stealth import (gauss_pause, human_click, human_move,
                           human_scroll, human_type, human_delay)
 from core.tiktok import schedule as sched
@@ -14,7 +16,7 @@ log = get_logger("vortex.tiktok")
 
 class TikTokBot:
     def __init__(self, account_id: str, cfg: dict, browser: BotBrowser,
-                 state_dir: Path):
+                 state_dir: Path, ask_code=None, captcha_cfg=None):
         self.account_id = account_id
         self.cfg = cfg
         self.browser = browser
@@ -24,6 +26,9 @@ class TikTokBot:
         self._stop = False
         self._gen = None
         self._where = f"tiktok:{account_id}"
+        self._captcha: Optional[CaptchaSolver] = None
+        self._ask_code = ask_code
+        self._captcha_cfg = captcha_cfg or {}
 
     def _load_state(self) -> dict:
         if self.state_file.exists():
@@ -45,22 +50,45 @@ class TikTokBot:
     def stop(self) -> None:
         self._stop = True
 
+    def _make_captcha(self) -> CaptchaSolver:
+        ext = None
+        ccfg = self._captcha_cfg
+        if ccfg.get("enabled") and ccfg.get("api_key"):
+            solver = ExternalSolver(
+                provider=ccfg.get("provider", "2captcha"),
+                api_key=ccfg.get("api_key", ""),
+                timeout=int(ccfg.get("timeout_s", 180)))
+            ext = solver.solve
+        return CaptchaSolver(self.browser, self.state_dir,
+                             ask_code=self._ask_code,
+                             external_solver=ext)
+
     async def run(self) -> None:
         await self.browser.start()
         await self._attach_stream()
+        self._captcha = self._make_captcha()
         log.info("[%s] tiktok bot up", self.account_id)
         try:
             while not self._stop:
                 try:
                     await self._recover()
+                    await self._guard_captcha()
                     await self._tick()
                 except Exception as e:
                     await self._handle_error(e)
         finally:
             await self.browser.close()
 
+    async def _guard_captcha(self) -> None:
+        if self._captcha is None:
+            return
+        ok = await self._captcha.ensure_clear()
+        if not ok:
+            log.warning("[%s] captcha still blocking", self.account_id)
+            heal.learn(self._where, "captcha_block", "wait_auto")
+            await asyncio.sleep(gauss_pause(5000, 15000, 0.4))
+
     async def _recover(self) -> None:
-        """Применяет накопленные уроки перед тиком."""
         hint = heal.suggest(self._where)
         if hint == "reload_page":
             try:
@@ -85,6 +113,7 @@ class TikTokBot:
                 await self.browser.close()
                 await self.browser.start()
                 await self._attach_stream()
+                self._captcha = self._make_captcha()
             except Exception as e2:
                 log.error("[%s] rebuild failed: %s", self.account_id, e2)
         elif "timeout" in msg:
@@ -131,6 +160,7 @@ class TikTokBot:
         topic = random.choice(self.cfg["topics"])
         await self._open_search(topic)
         for _ in range(random.randint(3, 7)):
+            await self._guard_captcha()
             await self._watch_video(random.uniform(4, 18))
             action = random.choices(
                 ["like", "comment", "follow", "scroll"],
@@ -161,6 +191,7 @@ class TikTokBot:
         page = self.browser.page
         await self._open_search(topic)
         for _ in range(random.randint(4, 9)):
+            await self._guard_captcha()
             await self._watch_video(random.uniform(3, 15))
             if random.random() < 0.45:
                 await self._like_current()
@@ -172,6 +203,7 @@ class TikTokBot:
         if "tiktok.com" not in (page.url or ""):
             await self._goto_feed()
         for _ in range(random.randint(6, 14)):
+            await self._guard_captcha()
             await self._watch_video(random.uniform(3, 16))
             if random.random() < 0.35:
                 await self._like_current()
@@ -187,6 +219,7 @@ class TikTokBot:
         await self._open_search(topic)
         collected = []
         for _ in range(random.randint(5, 10)):
+            await self._guard_captcha()
             meta = await self._read_video_meta()
             if meta:
                 collected.append(meta)
@@ -242,10 +275,12 @@ class TikTokBot:
             await page.goto("https://www.tiktok.com/tiktokstudio/upload",
                             wait_until="domcontentloaded", timeout=45000)
             await asyncio.sleep(random.uniform(2.5, 5.0))
+            await self._guard_captcha()
             file_input = await page.wait_for_selector(
                 'input[type="file"]', timeout=15000)
             await file_input.set_input_files(str(video_path))
             await asyncio.sleep(random.uniform(4, 8))
+            await self._guard_captcha()
             desc = await page.query_selector('[data-e2e="caption-input"]')
             if desc:
                 await desc.click()
@@ -282,6 +317,7 @@ class TikTokBot:
             await page.goto("https://www.tiktok.com",
                             wait_until="domcontentloaded", timeout=45000)
             await asyncio.sleep(random.uniform(1.5, 3.5))
+            await self._guard_captcha()
             inp = await page.wait_for_selector(
                 'input[type="search"], input[name="q"]', timeout=10000)
             await inp.click()
@@ -289,6 +325,7 @@ class TikTokBot:
             await asyncio.sleep(human_delay(0.3, 0.2))
             await page.keyboard.press("Enter")
             await asyncio.sleep(random.uniform(2.5, 5.5))
+            await self._guard_captcha()
         except Exception as e:
             log.warning("[%s] search failed: %s", self.account_id, e)
 
@@ -298,6 +335,7 @@ class TikTokBot:
             await page.goto("https://www.tiktok.com/foryou",
                             wait_until="domcontentloaded", timeout=45000)
             await asyncio.sleep(random.uniform(2, 4))
+            await self._guard_captcha()
         except Exception as e:
             log.warning("[%s] feed failed: %s", self.account_id, e)
 
