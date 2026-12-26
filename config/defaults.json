@@ -31,6 +31,13 @@
     "miss_click_prob": 0.03,
     "fatigue_after_min": [40, 70]
   },
+  "captcha": {
+    "enabled": true,
+    "provider": "2captcha",
+    "api_key": "",
+    "timeout_s": 180,
+    "prefer_local": true
+  },
   "ui": {
     "theme": "vortex-dark",
     "accent": "#ff2fbf",
