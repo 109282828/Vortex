@@ -11,15 +11,20 @@ from core.captcha import CaptchaSolver
 from core.stealth import (gauss_pause, human_click, human_move,
                           human_type, human_delay)
 from core.planner import planner
+from core.learner import learner
+from core.strategist import strategist
+from core.curiosity import curiosity
 from ui.pages.screen_page import bus as frame_bus
 
 log = get_logger("vortex.trading")
 
 
 class TradingBot:
-    def __init__(self, account_id: str, cfg: dict, browser: BotBrowser,
-                 state_dir: Path, creds: dict,
-                 ask_code: Optional[Callable[[str], Awaitable[str]]] = None,
+    def __init__(self, account_id: str, cfg: dict,
+                 browser: BotBrowser, state_dir: Path,
+                 creds: dict,
+                 ask_code: Optional[
+                     Callable[[str], Awaitable[str]]] = None,
                  selectors: Optional[SelectorRegistry] = None):
         self.account_id = account_id
         self.cfg = cfg
@@ -38,17 +43,19 @@ class TradingBot:
     def _load_state(self) -> dict:
         if self.state_file.exists():
             try:
-                return json.loads(self.state_file.read_text("utf-8"))
+                return json.loads(
+                    self.state_file.read_text("utf-8"))
             except Exception:
                 pass
         return {"lessons": [], "trades": [], "balance": 0.0,
-                "demo": True, "logged_in": False, "code_attempts": 0}
+                "demo": True, "logged_in": False,
+                "code_attempts": 0}
 
     def _save_state(self) -> None:
         self.state_dir.mkdir(parents=True, exist_ok=True)
         tmp = self.state_file.with_suffix(".tmp")
-        tmp.write_text(json.dumps(self.state, ensure_ascii=False,
-                                  indent=2), "utf-8")
+        tmp.write_text(json.dumps(
+            self.state, ensure_ascii=False, indent=2), "utf-8")
         tmp.replace(self.state_file)
 
     def stop(self) -> None:
@@ -56,7 +63,8 @@ class TradingBot:
 
     def _make_captcha(self) -> CaptchaSolver:
         return CaptchaSolver(self.browser, self.state_dir,
-                             ask_code=self.ask_code)
+                             ask_code=self.ask_code,
+                             bot_id=self._where)
 
     def _preload_selectors(self, domain: str) -> None:
         bundles = default_bundles().get(domain, {})
@@ -77,7 +85,7 @@ class TradingBot:
                     await self._recover()
                     await self._guard_captcha()
                     decision = planner.trading_decision(
-                        self.cfg, self.state)
+                        self._where, self.cfg, self.state)
                     if decision == "wait":
                         await asyncio.sleep(
                             gauss_pause(3000, 9000, 0.4))
@@ -95,7 +103,8 @@ class TradingBot:
         if not ok:
             log.warning("[%s] captcha still blocking",
                         self.account_id)
-            heal.learn(self._where, "captcha_block", "wait_auto")
+            heal.learn(self._where, "captcha_block",
+                       "wait_auto")
             await asyncio.sleep(gauss_pause(4000, 12000, 0.4))
 
     async def _recover(self) -> None:
@@ -134,7 +143,8 @@ class TradingBot:
 
     async def _attach_stream(self) -> None:
         async def on_frame(b64: str) -> None:
-            frame_bus.frame.emit(f"trading:{self.account_id}", b64)
+            frame_bus.frame.emit(
+                f"trading:{self.account_id}", b64)
         try:
             await self.browser.attach_screencast(on_frame)
         except Exception as e:
@@ -143,15 +153,17 @@ class TradingBot:
 
     def _learn(self, where: str, err: str, fix: str) -> None:
         self.state["lessons"].append(
-            {"ts": time.time(), "where": where, "err": err[:200],
-             "fix": fix})
+            {"ts": time.time(), "where": where,
+             "err": err[:200], "fix": fix})
         self.state["lessons"] = self.state["lessons"][-100:]
         self._save_state()
+        learner.lesson(self._where, where, err, fix)
 
     async def _find(self, key: str, timeout: int = 6000):
-        return await self.selectors.find(self.browser.page,
-                                         "trading", key,
-                                         timeout=timeout)
+        return await self.selectors.find(
+            self.browser.page, "trading", key, timeout=timeout)
+
+    # ---------- login ----------
 
     async def _login_flow(self) -> None:
         page = self.browser.page
@@ -188,10 +200,10 @@ class TradingBot:
             await asyncio.sleep(random.uniform(1.5, 3.0))
         await self._guard_captcha()
 
-        # Код запрашивается только если сайт его показывает.
         code_field = await page.query_selector(
             'input[inputmode="numeric"], input[maxlength="1"], '
-            'input[name="code"], input[autocomplete="one-time-code"]')
+            'input[name="code"], '
+            'input[autocomplete="one-time-code"]')
         if not code_field:
             if await self._check_login_success():
                 self.state["logged_in"] = True
@@ -278,7 +290,8 @@ class TradingBot:
                     except Exception:
                         continue
             else:
-                inp = await self._find("code_input", timeout=2000)
+                inp = await self._find("code_input",
+                                       timeout=2000)
                 if inp:
                     await inp.click()
                     await page.keyboard.press("Control+A")
@@ -297,7 +310,8 @@ class TradingBot:
             pass
         try:
             el = await page.query_selector(
-                '[data-testid="buy"], button:has-text("КУПИТЬ"), '
+                '[data-testid="buy"], '
+                'button:has-text("КУПИТЬ"), '
                 'button:has-text("Начать торговать"), canvas')
             if el and await el.is_visible():
                 return True
@@ -308,8 +322,9 @@ class TradingBot:
             ok = ("баланс", "balance", "демо", "demo",
                   "торговля", "trade", "актив", "asset",
                   "счёт", "счет", "account")
-            bad = ("неверный код", "incorrect", "wrong code",
-                   "invalid code", "ошибка кода")
+            bad = ("неверный код", "incorrect",
+                   "wrong code", "invalid code",
+                   "ошибка кода")
             if any(m in body for m in bad):
                 return False
             if any(m in body for m in ok):
@@ -318,21 +333,26 @@ class TradingBot:
             pass
         return False
 
+    # ---------- trade ----------
+
     async def _trade_tick(self) -> None:
         await self.sel_sync.ensure_domain(
             self.browser.page, "trading",
             ["close_ad", "add_pair", "pair_usdjpy",
              "amount_input", "topup_open", "topup_btn",
-             "expiry_btn", "expiry_opt", "buy_btn", "sell_btn"])
+             "expiry_btn", "expiry_opt", "buy_btn",
+             "sell_btn"])
         await self._dismiss_ads()
         await self._ensure_pair()
         await self._maybe_topup_demo()
         await self._set_amount_pct()
         await self._set_expiry_30()
-        direction = await self._detect_direction()
-        if direction is None:
+        detected = await self._detect_direction()
+        if detected is None:
             await asyncio.sleep(random.uniform(1.5, 3.5))
             return
+        direction = strategist.trading_direction(
+            self._where, detected)
         await self._open_trade(direction)
         await asyncio.sleep(gauss_pause(8000, 45000, 0.35))
 
@@ -350,7 +370,8 @@ class TradingBot:
         if plus:
             await self._click_el(plus)
             await asyncio.sleep(random.uniform(0.8, 1.8))
-            target = await self._find("pair_usdjpy", timeout=4000)
+            target = await self._find("pair_usdjpy",
+                                      timeout=4000)
             if target:
                 await self._click_el(target)
                 await asyncio.sleep(random.uniform(0.8, 1.6))
@@ -405,8 +426,8 @@ class TradingBot:
             self._save_state()
         amount = 1.0
         if bal is not None:
-            amount = max(1.0,
-                         round(bal * self.cfg["trade_pct"], 2))
+            amount = max(1.0, round(
+                bal * self.cfg["trade_pct"], 2))
         inp = await self._find("amount_input", timeout=3500)
         if not inp:
             return
@@ -427,8 +448,8 @@ class TradingBot:
                 await asyncio.sleep(random.uniform(0.4, 1.0))
         try:
             txt = await page.inner_text("body")
-            m = re.search(r"(\d{1,2})\s*(?:сек|s\b|seconds?)",
-                          txt, re.I)
+            m = re.search(
+                r"(\d{1,2})\s*(?:сек|s\b|seconds?)", txt, re.I)
             if m and int(m.group(1)) < \
                     self.cfg["min_close_seconds"] and sel:
                 await self._click_el(sel)
@@ -507,7 +528,8 @@ class TradingBot:
                     '[data-direction], [data-trend], ' +
                     '[aria-label*="up" i], ' +
                     '[aria-label*="down" i], ' +
-                    '[class*="trend" i], [class*="direction" i]');
+                    '[class*="trend" i], ' +
+                    '[class*="direction" i]');
                 let up = 0, down = 0;
                 for (const el of all) {
                     const txt =
@@ -594,6 +616,8 @@ class TradingBot:
             "pct": self.cfg["trade_pct"]})
         self.state["trades"] = self.state["trades"][-200:]
         self._save_state()
+        learner.trade(self._where, direction, True, 1.0,
+                      meta={"pair": self.cfg["pair"]})
         log.info("[%s] trade %s", self.account_id, direction)
 
     async def _read_balance(self) -> Optional[float]:
@@ -608,9 +632,11 @@ class TradingBot:
                 r"(?:[₽$€]|USD|RUB|EUR)", txt)
             if m:
                 raw = m.group(1).replace(" ", "")
-                if raw.count(",") == 1 and raw.count(".") == 0:
+                if raw.count(",") == 1 and \
+                        raw.count(".") == 0:
                     raw = raw.replace(",", ".")
-                elif raw.count(",") >= 1 and raw.count(".") >= 1:
+                elif raw.count(",") >= 1 and \
+                        raw.count(".") >= 1:
                     raw = raw.replace(",", "")
                 return float(raw)
         except Exception:
