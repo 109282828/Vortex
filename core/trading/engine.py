@@ -8,12 +8,12 @@ from core.recovery import heal
 from core.selectors import SelectorRegistry
 from core.selector_sync import SelectorSync, default_bundles
 from core.captcha import CaptchaSolver
-from core.stealth import (gauss_pause, human_click, human_move,
-                          human_type, human_delay)
 from core.planner import planner
 from core.learner import learner
 from core.strategist import strategist
-from core.curiosity import curiosity
+from core.humanizer import humanizer
+from core.mind import mind
+from core.dream import dream
 from ui.pages.screen_page import bus as frame_bus
 
 log = get_logger("vortex.trading")
@@ -39,6 +39,11 @@ class TradingBot:
         self._stop = False
         self._where = f"trading:{account_id}"
         self._captcha: Optional[CaptchaSolver] = None
+        self._human = humanizer
+        self._mind = mind
+        self._mind.set_goal(self._where, "trade",
+                            "успешные сделки", target=30,
+                            deadline_s=24 * 3600)
 
     def _load_state(self) -> dict:
         if self.state_file.exists():
@@ -49,7 +54,7 @@ class TradingBot:
                 pass
         return {"lessons": [], "trades": [], "balance": 0.0,
                 "demo": True, "logged_in": False,
-                "code_attempts": 0}
+                "code_attempts": 0, "dream_date": ""}
 
     def _save_state(self) -> None:
         self.state_dir.mkdir(parents=True, exist_ok=True)
@@ -77,6 +82,7 @@ class TradingBot:
         await self._attach_stream()
         self._captcha = self._make_captcha()
         self._preload_selectors("trading")
+        self._human.start_session()
         log.info("[%s] trading bot up", self.account_id)
         try:
             await self._login_flow()
@@ -84,16 +90,20 @@ class TradingBot:
                 try:
                     await self._recover()
                     await self._guard_captcha()
+                    p = self._human.rest_if_needed()
+                    if p:
+                        await self._sleep(p)
                     decision = planner.trading_decision(
                         self._where, self.cfg, self.state)
                     if decision == "wait":
                         await asyncio.sleep(
-                            gauss_pause(3000, 9000, 0.4))
+                            self._human.pause(3, 9))
                         continue
                     await self._trade_tick()
                 except Exception as e:
                     await self._handle_error(e)
         finally:
+            self._human.end_session()
             await self.browser.close()
 
     async def _guard_captcha(self) -> None:
@@ -105,7 +115,7 @@ class TradingBot:
                         self.account_id)
             heal.learn(self._where, "captcha_block",
                        "wait_auto")
-            await asyncio.sleep(gauss_pause(4000, 12000, 0.4))
+            await asyncio.sleep(self._human.pause(4, 12))
 
     async def _recover(self) -> None:
         hint = heal.suggest(self._where)
@@ -113,7 +123,7 @@ class TradingBot:
             try:
                 await self.browser.page.reload(
                     wait_until="domcontentloaded", timeout=30000)
-                await asyncio.sleep(random.uniform(2, 4))
+                await asyncio.sleep(self._human.pause(2, 4))
             except Exception:
                 pass
         elif hint == "reattach_stream":
@@ -139,7 +149,7 @@ class TradingBot:
             heal.learn(self._where, err, "longer_backoff")
         else:
             heal.learn(self._where, err, "reload_page")
-        await asyncio.sleep(random.uniform(4, 12))
+        await asyncio.sleep(self._human.pause(4, 12))
 
     async def _attach_stream(self) -> None:
         async def on_frame(b64: str) -> None:
@@ -163,6 +173,11 @@ class TradingBot:
         return await self.selectors.find(
             self.browser.page, "trading", key, timeout=timeout)
 
+    async def _sleep(self, seconds: float) -> None:
+        end = time.time() + seconds
+        while time.time() < end and not self._stop:
+            await asyncio.sleep(min(5, end - time.time()))
+
     # ---------- login ----------
 
     async def _login_flow(self) -> None:
@@ -170,7 +185,7 @@ class TradingBot:
         await page.goto(self.cfg["site"],
                         wait_until="domcontentloaded",
                         timeout=60000)
-        await asyncio.sleep(random.uniform(2.5, 5.0))
+        await asyncio.sleep(self._human.pause(2.5, 5.0))
         await self._guard_captcha()
         await self.sel_sync.ensure_domain(
             page, "trading",
@@ -180,7 +195,7 @@ class TradingBot:
         btn = await self._find("start_trade")
         if btn:
             await self._click_el(btn)
-            await asyncio.sleep(random.uniform(1.5, 3.0))
+            await asyncio.sleep(self._human.pause(1.5, 3.0))
 
         email_in = await self._find("email_input")
         if not email_in:
@@ -188,16 +203,16 @@ class TradingBot:
             self._save_state()
             return
         await email_in.click()
-        await human_type(page, self.creds["email"])
-        await asyncio.sleep(human_delay(0.4, 0.2))
+        await self._human.type_text(page, self.creds["email"])
+        await asyncio.sleep(self._human.pause(0.4, 0.9))
         cb = await self._find("policy_checkbox")
         if cb:
             await self._click_el(cb)
-            await asyncio.sleep(human_delay(0.3, 0.15))
+            await asyncio.sleep(self._human.pause(0.3, 0.7))
         cont = await self._find("continue_btn")
         if cont:
             await self._click_el(cont)
-            await asyncio.sleep(random.uniform(1.5, 3.0))
+            await asyncio.sleep(self._human.pause(1.5, 3.0))
         await self._guard_captcha()
 
         code_field = await page.query_selector(
@@ -223,13 +238,13 @@ class TradingBot:
             if not code or not code.strip():
                 log.warning("[%s] код не введён (попытка %d)",
                             self.account_id, attempt)
-                await asyncio.sleep(random.uniform(2, 4))
+                await asyncio.sleep(self._human.pause(2, 4))
                 continue
 
             self._learn("login", f"code attempt {attempt}",
                         "enter_code")
             await self._enter_code(code.strip())
-            await asyncio.sleep(random.uniform(2.5, 5.0))
+            await asyncio.sleep(self._human.pause(2.5, 5.0))
 
             if await self._check_login_success():
                 log.info("[%s] login OK (attempt %d)",
@@ -243,7 +258,7 @@ class TradingBot:
             heal.learn(self._where, "wrong_code",
                        "retry_with_new_code")
             await self._clear_code_fields()
-            await asyncio.sleep(random.uniform(1.5, 3.0))
+            await asyncio.sleep(self._human.pause(1.5, 3.0))
 
         self.state["logged_in"] = False
         self.state["code_attempts"] = max_attempts
@@ -267,14 +282,14 @@ class TradingBot:
                     await digits[i].click()
                     await page.keyboard.type(ch)
                     await asyncio.sleep(
-                        random.uniform(0.08, 0.22))
+                        self._human.micro_pause())
                 except Exception:
                     continue
         else:
             inp = await self._find("code_input")
             if inp:
                 await inp.click()
-                await human_type(page, code_s)
+                await self._human.type_text(page, code_s)
 
     async def _clear_code_fields(self) -> None:
         page = self.browser.page
@@ -336,6 +351,8 @@ class TradingBot:
     # ---------- trade ----------
 
     async def _trade_tick(self) -> None:
+        if time.localtime().tm_hour in (23, 0, 1, 2):
+            await self._nightly()
         await self.sel_sync.ensure_domain(
             self.browser.page, "trading",
             ["close_ad", "add_pair", "pair_usdjpy",
@@ -349,19 +366,33 @@ class TradingBot:
         await self._set_expiry_30()
         detected = await self._detect_direction()
         if detected is None:
-            await asyncio.sleep(random.uniform(1.5, 3.5))
+            await asyncio.sleep(self._human.pause(1.5, 3.5))
             return
-        direction = strategist.trading_direction(
-            self._where, detected)
+        direction = self._mind.choose(
+            self._where, "trade",
+            [d for d in ("buy", "sell") if d == detected])
+        if not direction:
+            direction = detected
         await self._open_trade(direction)
-        await asyncio.sleep(gauss_pause(8000, 45000, 0.35))
+        await asyncio.sleep(self._human.pause(8, 45))
+
+    async def _nightly(self) -> None:
+        today = time.strftime("%Y-%m-%d")
+        if self.state.get("dream_date") == today:
+            return
+        self.state["dream_date"] = today
+        self._save_state()
+        try:
+            dream.run(self._where, ["trade"])
+        except Exception as e:
+            log.warning("dream: %s", e)
 
     async def _dismiss_ads(self) -> None:
         el = await self._find("close_ad", timeout=2500)
         if el:
             try:
                 await self._click_el(el)
-                await asyncio.sleep(random.uniform(0.4, 1.2))
+                await asyncio.sleep(self._human.pause(0.4, 1.2))
             except Exception:
                 pass
 
@@ -369,12 +400,12 @@ class TradingBot:
         plus = await self._find("add_pair", timeout=3500)
         if plus:
             await self._click_el(plus)
-            await asyncio.sleep(random.uniform(0.8, 1.8))
+            await asyncio.sleep(self._human.pause(0.8, 1.8))
             target = await self._find("pair_usdjpy",
                                       timeout=4000)
             if target:
                 await self._click_el(target)
-                await asyncio.sleep(random.uniform(0.8, 1.6))
+                await asyncio.sleep(self._human.pause(0.8, 1.6))
 
     async def _maybe_topup_demo(self) -> None:
         if not self.state["demo"]:
@@ -396,18 +427,20 @@ class TradingBot:
                                           timeout=2500)
             if opener:
                 await self._click_el(opener)
-                await asyncio.sleep(random.uniform(1.0, 2.2))
+                await asyncio.sleep(self._human.pause(1.0, 2.2))
             amt = await self._find("amount_input", timeout=3500)
             if amt:
                 await amt.click()
                 await page.keyboard.press("Control+A")
                 await page.keyboard.press("Backspace")
-                await human_type(page, str(self.cfg["demo_topup"]))
-                await asyncio.sleep(human_delay(0.3, 0.15))
+                await self._human.type_text(
+                    page, str(self.cfg["demo_topup"]))
+                await asyncio.sleep(self._human.pause(0.3, 0.7))
                 btn = await self._find("topup_btn", timeout=3500)
                 if btn:
                     await self._click_el(btn)
-                    await asyncio.sleep(random.uniform(1.2, 2.5))
+                    await asyncio.sleep(
+                        self._human.pause(1.2, 2.5))
                     log.info("[%s] demo topup", self.account_id)
                 else:
                     self._learn("topup", "btn not found",
@@ -434,18 +467,18 @@ class TradingBot:
         await inp.click()
         await page.keyboard.press("Control+A")
         await page.keyboard.press("Backspace")
-        await human_type(page, f"{amount:.2f}")
+        await self._human.type_text(page, f"{amount:.2f}")
 
     async def _set_expiry_30(self) -> None:
         page = self.browser.page
         sel = await self._find("expiry_btn", timeout=3500)
         if sel:
             await self._click_el(sel)
-            await asyncio.sleep(random.uniform(0.5, 1.2))
+            await asyncio.sleep(self._human.pause(0.5, 1.2))
             opt = await self._find("expiry_opt", timeout=3000)
             if opt:
                 await self._click_el(opt)
-                await asyncio.sleep(random.uniform(0.4, 1.0))
+                await asyncio.sleep(self._human.pause(0.4, 1.0))
         try:
             txt = await page.inner_text("body")
             m = re.search(
@@ -453,7 +486,7 @@ class TradingBot:
             if m and int(m.group(1)) < \
                     self.cfg["min_close_seconds"] and sel:
                 await self._click_el(sel)
-                await asyncio.sleep(random.uniform(0.4, 0.9))
+                await asyncio.sleep(self._human.pause(0.4, 0.9))
                 opt = await self._find("expiry_opt",
                                        timeout=2000)
                 if opt:
@@ -585,7 +618,7 @@ class TradingBot:
             p1 = await page.evaluate(js)
             if p1 is None:
                 return None
-            await asyncio.sleep(random.uniform(1.5, 2.5))
+            await asyncio.sleep(self._human.pause(1.5, 2.5))
             p2 = await page.evaluate(js)
             if p2 is None:
                 return None
@@ -601,7 +634,7 @@ class TradingBot:
         key = "buy_btn" if direction == "buy" else "sell_btn"
         btn = await self._find(key, timeout=4000)
         if not btn:
-            await asyncio.sleep(random.uniform(1.0, 2.0))
+            await asyncio.sleep(self._human.pause(1.0, 2.0))
             btn = await self._find(key, timeout=4000)
         if not btn:
             log.warning("[%s] trade button not found (%s)",
@@ -609,7 +642,7 @@ class TradingBot:
             self._learn("trade", f"{key} not found", "skip")
             return
         await self._click_el(btn)
-        await asyncio.sleep(random.uniform(0.8, 1.6))
+        await asyncio.sleep(self._human.pause(0.8, 1.6))
         self.state["trades"].append({
             "ts": time.time(), "dir": direction,
             "pair": self.cfg["pair"],
@@ -648,7 +681,7 @@ class TradingBot:
         try:
             box = await el.bounding_box()
             if box:
-                await human_click(
+                await self._human.click(
                     page,
                     box["x"] + box["width"] / 2,
                     box["y"] + box["height"] / 2)
