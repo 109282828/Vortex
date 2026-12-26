@@ -7,6 +7,7 @@ from core.browser import BotBrowser
 from core.recovery import heal
 from core.selectors import SelectorRegistry
 from core.captcha import CaptchaSolver
+from core.captcha_external import ExternalSolver
 from core.stealth import (gauss_pause, human_click, human_move,
                           human_scroll, human_type, human_delay)
 from ui.pages.screen_page import bus as frame_bus
@@ -17,7 +18,8 @@ class TradingBot:
     def __init__(self, account_id: str, cfg: dict, browser: BotBrowser,
                  state_dir: Path, creds: dict,
                  ask_code: Optional[Callable[[str], Awaitable[str]]] = None,
-                 selectors: Optional[SelectorRegistry] = None):
+                 selectors: Optional[SelectorRegistry] = None,
+                 captcha_cfg: Optional[dict] = None):
         self.account_id = account_id
         self.cfg = cfg
         self.browser = browser
@@ -31,6 +33,7 @@ class TradingBot:
         self._last_trade_ts = 0.0
         self._where = f"trading:{account_id}"
         self._captcha: Optional[CaptchaSolver] = None
+        self._captcha_cfg = captcha_cfg or {}
 
     def _load_state(self) -> dict:
         if self.state_file.exists():
@@ -51,11 +54,23 @@ class TradingBot:
     def stop(self) -> None:
         self._stop = True
 
+    def _make_captcha(self) -> CaptchaSolver:
+        ext = None
+        ccfg = self._captcha_cfg
+        if ccfg.get("enabled") and ccfg.get("api_key"):
+            solver = ExternalSolver(
+                provider=ccfg.get("provider", "2captcha"),
+                api_key=ccfg.get("api_key", ""),
+                timeout=int(ccfg.get("timeout_s", 180)))
+            ext = solver.solve
+        return CaptchaSolver(self.browser, self.state_dir,
+                             ask_code=self.ask_code,
+                             external_solver=ext)
+
     async def run(self) -> None:
         await self.browser.start()
         await self._attach_stream()
-        self._captcha = CaptchaSolver(self.browser, self.state_dir,
-                                      ask_code=self.ask_code)
+        self._captcha = self._make_captcha()
         log.info("[%s] trading bot up", self.account_id)
         try:
             await self._login_flow()
@@ -92,262 +107,4 @@ class TradingBot:
 
     async def _handle_error(self, e: Exception) -> None:
         err = f"{type(e).__name__}: {e}"
-        log.error("[%s] trade tick: %s", self.account_id, err)
-        self._learn("trade_tick", err, "recover_and_retry")
-        msg = str(e).lower()
-        if "target closed" in msg or "context" in msg:
-            heal.learn(self._where, err, "rebuild_context")
-            try:
-                await self.browser.close()
-                await self.browser.start()
-                await self._attach_stream()
-                self._captcha = CaptchaSolver(self.browser, self.state_dir,
-                                              ask_code=self.ask_code)
-                await self._login_flow()
-            except Exception as e2:
-                log.error("[%s] rebuild failed: %s", self.account_id, e2)
-        elif "timeout" in msg:
-            heal.learn(self._where, err, "longer_backoff")
-        else:
-            heal.learn(self._where, err, "reload_page")
-        await asyncio.sleep(random.uniform(4, 12))
-
-    async def _attach_stream(self) -> None:
-        async def on_frame(b64: str) -> None:
-            frame_bus.frame.emit(f"trading:{self.account_id}", b64)
-        try:
-            await self.browser.attach_screencast(on_frame)
-        except Exception as e:
-            log.warning("[%s] screencast failed: %s", self.account_id, e)
-
-    def _learn(self, where: str, err: str, fix: str) -> None:
-        self.state["lessons"].append(
-            {"ts": time.time(), "where": where, "err": err[:200],
-             "fix": fix})
-        self.state["lessons"] = self.state["lessons"][-100:]
-        self._save_state()
-
-    async def _find(self, key: str, timeout: int = 6000):
-        return await self.selectors.find(self.browser.page, "trading",
-                                         key, timeout=timeout)
-
-    async def _login_flow(self) -> None:
-        page = self.browser.page
-        await page.goto(self.cfg["site"], wait_until="domcontentloaded",
-                        timeout=60000)
-        await asyncio.sleep(random.uniform(2.5, 5.0))
-        await self._guard_captcha()
-        btn = await self._find("start_trade")
-        if btn:
-            await self._click_el(btn)
-            await asyncio.sleep(random.uniform(1.5, 3.0))
-        email_in = await self._find("email_input")
-        if not email_in:
-            self.state["logged_in"] = True
-            self._save_state()
-            return
-        await email_in.click()
-        await human_type(page, self.creds["email"])
-        await asyncio.sleep(human_delay(0.4, 0.2))
-        cb = await self._find("policy_checkbox")
-        if cb:
-            await self._click_el(cb)
-            await asyncio.sleep(human_delay(0.3, 0.15))
-        cont = await self._find("continue_btn")
-        if cont:
-            await self._click_el(cont)
-            await asyncio.sleep(random.uniform(1.5, 3.0))
-        await self._guard_captcha()
-        if self.ask_code:
-            code = await self.ask_code(
-                f"BinoDex код для {self.creds['email']}")
-            digits = await page.query_selector_all(
-                'input[inputmode="numeric"], input[maxlength="1"]')
-            if len(digits) >= 4:
-                for i, ch in enumerate(code.strip()[:len(digits)]):
-                    await digits[i].click()
-                    await page.keyboard.type(ch)
-                    await asyncio.sleep(random.uniform(0.08, 0.22))
-            else:
-                inp = await self._find("code_input")
-                if inp:
-                    await inp.click()
-                    await human_type(page, code)
-        await asyncio.sleep(random.uniform(2.5, 5.0))
-        self.state["logged_in"] = True
-        self._save_state()
-        log.info("[%s] login flow done", self.account_id)
-
-    async def _trade_tick(self) -> None:
-        await self._dismiss_ads()
-        await self._ensure_pair()
-        await self._maybe_topup_demo()
-        await self._set_amount_pct()
-        await self._set_expiry_30()
-        direction = await self._detect_direction()
-        if direction is None:
-            await asyncio.sleep(random.uniform(1.5, 3.5))
-            return
-        await self._open_trade(direction)
-        await asyncio.sleep(gauss_pause(8000, 45000, 0.35))
-
-    async def _dismiss_ads(self) -> None:
-        el = await self._find("close_ad", timeout=2500)
-        if el:
-            try:
-                await self._click_el(el)
-                await asyncio.sleep(random.uniform(0.4, 1.2))
-            except Exception:
-                pass
-
-    async def _ensure_pair(self) -> None:
-        plus = await self._find("add_pair", timeout=3500)
-        if plus:
-            await self._click_el(plus)
-            await asyncio.sleep(random.uniform(0.8, 1.8))
-            target = await self._find("pair_usdjpy", timeout=4000)
-            if target:
-                await self._click_el(target)
-                await asyncio.sleep(random.uniform(0.8, 1.6))
-
-    async def _maybe_topup_demo(self) -> None:
-        if not self.state["demo"]:
-            return
-        bal = await self._read_balance()
-        if bal is not None and bal >= 1000:
-            return
-        page = self.browser.page
-        try:
-            amt = await self._find("amount_input", timeout=3500)
-            if amt:
-                await amt.click()
-                await page.keyboard.press("Control+A")
-                await page.keyboard.press("Backspace")
-                await human_type(page, str(self.cfg["demo_topup"]))
-                await asyncio.sleep(human_delay(0.3, 0.15))
-                btn = await self._find("topup_btn", timeout=3500)
-                if btn:
-                    await self._click_el(btn)
-                    await asyncio.sleep(random.uniform(1.0, 2.5))
-                    log.info("[%s] demo topup", self.account_id)
-        except Exception as e:
-            self._learn("topup", str(e), "skip topup")
-
-    async def _set_amount_pct(self) -> None:
-        page = self.browser.page
-        bal = await self._read_balance()
-        if bal is None:
-            return
-        amount = max(1.0, round(bal * self.cfg["trade_pct"], 2))
-        inp = await self._find("amount_input", timeout=3500)
-        if not inp:
-            return
-        await inp.click()
-        await page.keyboard.press("Control+A")
-        await page.keyboard.press("Backspace")
-        await human_type(page, f"{amount:.2f}")
-
-    async def _set_expiry_30(self) -> None:
-        page = self.browser.page
-        sel = await self._find("expiry_btn", timeout=3500)
-        if sel:
-            await self._click_el(sel)
-            await asyncio.sleep(random.uniform(0.5, 1.2))
-            opt = await self._find("expiry_opt", timeout=3000)
-            if opt:
-                await self._click_el(opt)
-                await asyncio.sleep(random.uniform(0.4, 1.0))
-        try:
-            txt = await page.inner_text("body")
-            m = re.search(r"(\d{1,2})\s*сек", txt)
-            if m and int(m.group(1)) < self.cfg["min_close_seconds"] and sel:
-                await self._click_el(sel)
-                await asyncio.sleep(random.uniform(0.4, 0.9))
-                opt = await self._find("expiry_opt", timeout=2000)
-                if opt:
-                    await self._click_el(opt)
-        except Exception:
-            pass
-
-    async def _detect_direction(self) -> Optional[str]:
-        page = self.browser.page
-        try:
-            data = await page.evaluate("""() => {
-                const canvas = document.querySelector('canvas');
-                if (!canvas) return null;
-                const ctx = canvas.getContext('2d');
-                if (!ctx) return null;
-                const w = canvas.width, h = canvas.height;
-                const img = ctx.getImageData(0, 0, w, h).data;
-                let up = 0, down = 0, prevY = null;
-                for (let x = Math.floor(w * 0.55); x < w;
-                     x += Math.max(2, Math.floor(w / 200))) {
-                    for (let y = 0; y < h; y++) {
-                        const i = (y * w + x) * 4;
-                        const r = img[i], g = img[i+1], b = img[i+2];
-                        if ((g > 140 && r < 120) || (r > 140 && g < 120)) {
-                            if (prevY !== null) {
-                                if (y < prevY - 2) up++;
-                                else if (y > prevY + 2) down++;
-                            }
-                            prevY = y;
-                            break;
-                        }
-                    }
-                }
-                return {up, down};
-            }""")
-            if not data:
-                return None
-            if data["up"] > data["down"] * 1.15:
-                return "buy"
-            if data["down"] > data["up"] * 1.15:
-                return "sell"
-            return None
-        except Exception as e:
-            self._learn("direction", str(e), "fallback random")
-            return random.choice(["buy", "sell"])
-
-    async def _open_trade(self, direction: str) -> None:
-        key = "buy_btn" if direction == "buy" else "sell_btn"
-        btn = await self._find(key, timeout=4000)
-        if not btn:
-            log.warning("[%s] trade button not found (%s)",
-                        self.account_id, direction)
-            return
-        await self._click_el(btn)
-        await asyncio.sleep(random.uniform(0.8, 1.6))
-        self._last_trade_ts = time.time()
-        self.state["trades"].append({
-            "ts": self._last_trade_ts, "dir": direction,
-            "pair": self.cfg["pair"], "pct": self.cfg["trade_pct"]})
-        self.state["trades"] = self.state["trades"][-200:]
-        self._save_state()
-        log.info("[%s] trade %s", self.account_id, direction)
-
-    async def _read_balance(self) -> Optional[float]:
-        el = await self._find("balance", timeout=2500)
-        try:
-            txt = await el.inner_text() if el else \
-                await self.browser.page.inner_text("body")
-            m = re.search(r"(\d[\d\s\u00a0]{2,})\s*[₽$]", txt or "")
-            if m:
-                return float(m.group(1).replace(" ", "").replace("\u00a0", ""))
-        except Exception:
-            pass
-        return None
-
-    async def _click_el(self, el) -> None:
-        page = self.browser.page
-        try:
-            box = await el.bounding_box()
-            if box:
-                await human_click(page, box["x"] + box["width"] / 2,
-                                  box["y"] + box["height"] / 2)
-            else:
-                await el.click()
-        except Exception:
-            try:
-                await el.click()
-            except Exception:
-                pass
+        log.error("[%s] trade tick
