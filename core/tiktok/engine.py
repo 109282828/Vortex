@@ -225,4 +225,184 @@ class TikTokBot:
             await self._guard_captcha()
             meta = await self._read_video_meta()
             if meta:
-                collected.append(
+                collected.append(meta)
+            await human_scroll(page, prob=0.9)
+            await asyncio.sleep(gauss_pause(900, 4000, 0.5))
+        for m in collected:
+            if m not in self.state["trends"]:
+                self.state["trends"].append(m)
+        self.state["trends"] = self.state["trends"][-200:]
+        self._save_state()
+        log.info("[%s] trends analyzed: %d", self.account_id, len(collected))
+
+    async def _read_video_meta(self) -> Optional[dict]:
+        try:
+            return await self.browser.page.evaluate("""() => {
+                const v = document.querySelector('video');
+                if (!v) return null;
+                const t = document.querySelector('h3, [data-e2e="video-desc"]');
+                return {duration: v.duration || 0,
+                        src: (v.currentSrc || '').slice(0, 80),
+                        title: t ? t.innerText.slice(0, 120) : ''};
+            }""") or None
+        except Exception:
+            return None
+
+    async def _maybe_publish(self) -> None:
+        today = sched.now_msk().strftime("%Y-%m-%d")
+        if self.state["posted_date"] != today:
+            self.state["posted_date"] = today
+            self.state["posted_today"] = 0
+            self._save_state()
+        if not sched.should_publish_now(self.state["posted_today"], self.cfg):
+            return
+        if self._gen is None:
+            log.warning("[%s] no generator", self.account_id)
+            return
+        topic = random.choice(self.cfg["topics"])
+        video_path = await self._gen.generate(
+            account_id=self.account_id, topic=topic,
+            trends=self.state["trends"])
+        if not video_path:
+            return
+        if await self._upload_video(video_path, topic):
+            self.state["posted_today"] += 1
+            self.state["last_pub_ts"] = time.time()
+            self._save_state()
+            log.info("[%s] published (%d today)",
+                     self.account_id, self.state["posted_today"])
+
+    async def _upload_video(self, video_path: Path, topic: str) -> bool:
+        page = self.browser.page
+        try:
+            await page.goto("https://www.tiktok.com/tiktokstudio/upload",
+                            wait_until="domcontentloaded", timeout=45000)
+            await asyncio.sleep(random.uniform(2.5, 5.0))
+            await self._guard_captcha()
+            file_input = await self.selectors.find(
+                page, "tiktok", "upload_input", timeout=15000)
+            if not file_input:
+                file_input = await page.wait_for_selector(
+                    'input[type="file"]', timeout=15000)
+            await file_input.set_input_files(str(video_path))
+            await asyncio.sleep(random.uniform(4, 8))
+            await self._guard_captcha()
+            desc = await self.selectors.find(
+                page, "tiktok", "caption_input", timeout=4000)
+            if desc:
+                await desc.click()
+                await human_type(page, self._make_caption(topic))
+            await asyncio.sleep(random.uniform(1.5, 3.5))
+            btn = await self.selectors.find(
+                page, "tiktok", "post_btn", timeout=4000)
+            if not btn:
+                btn = await page.query_selector('button:has-text("Post")')
+            if btn:
+                box = await btn.bounding_box()
+                if box:
+                    await human_click(page, box["x"] + box["width"] / 2,
+                                      box["y"] + box["height"] / 2)
+                else:
+                    await btn.click()
+            await asyncio.sleep(random.uniform(5, 10))
+            return True
+        except Exception as e:
+            heal.learn(self._where, str(e), "reload_page")
+            log.error("[%s] upload failed: %s", self.account_id, e)
+            return False
+
+    def _make_caption(self, topic: str) -> str:
+        hooks = ["POV:", "wait for it", "это работает", "попробуй",
+                 "секрет", "как это делают"]
+        h = random.choice(hooks)
+        tags = " ".join(f"#{t}" for t in random.sample(
+            self.cfg["topics"], k=min(3, len(self.cfg["topics"]))))
+        return f"{h} {topic} {tags}"
+
+    async def _open_search(self, topic: str) -> None:
+        page = self.browser.page
+        try:
+            await page.goto("https://www.tiktok.com",
+                            wait_until="domcontentloaded", timeout=45000)
+            await asyncio.sleep(random.uniform(1.5, 3.5))
+            await self._guard_captcha()
+            inp = await self.selectors.find(
+                page, "tiktok", "search_input", timeout=10000)
+            if not inp:
+                inp = await page.wait_for_selector(
+                    'input[type="search"], input[name="q"]', timeout=10000)
+            await inp.click()
+            await human_type(page, topic)
+            await asyncio.sleep(human_delay(0.3, 0.2))
+            await page.keyboard.press("Enter")
+            await asyncio.sleep(random.uniform(2.5, 5.5))
+            await self._guard_captcha()
+        except Exception as e:
+            log.warning("[%s] search failed: %s", self.account_id, e)
+
+    async def _goto_feed(self) -> None:
+        page = self.browser.page
+        try:
+            await page.goto("https://www.tiktok.com/foryou",
+                            wait_until="domcontentloaded", timeout=45000)
+            await asyncio.sleep(random.uniform(2, 4))
+            await self._guard_captcha()
+        except Exception as e:
+            log.warning("[%s] feed failed: %s", self.account_id, e)
+
+    async def _watch_video(self, seconds: float) -> None:
+        end = time.time() + seconds
+        while time.time() < end and not self._stop:
+            await human_move(self.browser.page,
+                             random.randint(200, 800),
+                             random.randint(200, 600))
+            await asyncio.sleep(random.uniform(0.3, 1.2))
+
+    async def _like_current(self) -> None:
+        page = self.browser.page
+        try:
+            btn = await self.selectors.find(
+                page, "tiktok", "like_btn", timeout=4000)
+            if btn:
+                box = await btn.bounding_box()
+                if box:
+                    await human_click(page, box["x"] + box["width"] / 2,
+                                      box["y"] + box["height"] / 2)
+        except Exception:
+            pass
+
+    async def _comment_current(self, topic: str) -> None:
+        page = self.browser.page
+        texts = ["это топ", "сохранил", "работает", "надо попробовать",
+                 "огонь", "база"]
+        try:
+            btn = await self.selectors.find(
+                page, "tiktok", "comment_btn", timeout=4000)
+            if btn:
+                box = await btn.bounding_box()
+                if box:
+                    await human_click(page, box["x"] + box["width"] / 2,
+                                      box["y"] + box["height"] / 2)
+                    await asyncio.sleep(random.uniform(1.5, 3))
+                    inp = await self.selectors.find(
+                        page, "tiktok", "comment_input", timeout=3000)
+                    if inp:
+                        await inp.click()
+                        await human_type(page, random.choice(texts))
+                        await page.keyboard.press("Enter")
+                        await asyncio.sleep(random.uniform(1.0, 2.5))
+        except Exception:
+            pass
+
+    async def _follow_current(self) -> None:
+        page = self.browser.page
+        try:
+            btn = await self.selectors.find(
+                page, "tiktok", "follow_btn", timeout=4000)
+            if btn:
+                box = await btn.bounding_box()
+                if box:
+                    await human_click(page, box["x"] + box["width"] / 2,
+                                      box["y"] + box["height"] / 2)
+        except Exception:
+            pass
