@@ -16,10 +16,11 @@ def selfcheck(cfg: dict) -> dict:
         "ollama": False,
         "xtts": False,
         "memory": False,
+        "humanizer": False,
+        "mind": False,
         "fixes": [],
     }
 
-    # ffmpeg
     try:
         import imageio_ffmpeg
         exe = imageio_ffmpeg.get_ffmpeg_exe()
@@ -35,7 +36,6 @@ def selfcheck(cfg: dict) -> dict:
                        "install imageio-ffmpeg")
             result["fixes"].append("ffmpeg missing")
 
-    # browsers
     try:
         base = Path(os.environ.get(
             "LOCALAPPDATA", str(Path.home()))) / "ms-playwright"
@@ -51,7 +51,6 @@ def selfcheck(cfg: dict) -> dict:
     except Exception as e:
         log.warning("browsers: %s", e)
 
-    # ollama
     try:
         import requests
         r = requests.get("http://localhost:11434/api/tags",
@@ -65,7 +64,6 @@ def selfcheck(cfg: dict) -> dict:
     except Exception as e:
         log.info("ollama not reachable: %s", e)
 
-    # xtts
     try:
         import torch  # noqa
         from TTS.api import TTS  # noqa
@@ -73,7 +71,6 @@ def selfcheck(cfg: dict) -> dict:
     except Exception:
         result["xtts"] = False
 
-    # memory
     try:
         mem = get_memory()
         mem.kv_set("selfcheck.ts", 1)
@@ -82,6 +79,18 @@ def selfcheck(cfg: dict) -> dict:
     except Exception as e:
         log.warning("memory: %s", e)
         result["fixes"].append("memory broken")
+
+    try:
+        from core.humanizer import humanizer  # noqa
+        result["humanizer"] = True
+    except Exception as e:
+        log.warning("humanizer: %s", e)
+
+    try:
+        from core.mind import mind  # noqa
+        result["mind"] = True
+    except Exception as e:
+        log.warning("mind: %s", e)
 
     log.info("selfcheck: %s", result)
     return result
