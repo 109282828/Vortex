@@ -27,8 +27,8 @@ class TikTokAccountStore:
     def _save(self) -> None:
         self.data_dir.mkdir(parents=True, exist_ok=True)
         tmp = self.file.with_suffix(".tmp")
-        tmp.write_text(json.dumps(self.accounts, ensure_ascii=False,
-                                  indent=2), "utf-8")
+        tmp.write_text(json.dumps(
+            self.accounts, ensure_ascii=False, indent=2), "utf-8")
         tmp.replace(self.file)
 
     def count(self) -> int:
@@ -64,14 +64,17 @@ class TikTokAdder:
                  assets_dir: Optional[Path] = None):
         self.store = store
         self.ask_code = ask_code
-        self.assets_dir = assets_dir or (store.data_dir / "assets")
+        self.assets_dir = assets_dir or (
+            store.data_dir / "assets")
         self.assets_dir.mkdir(parents=True, exist_ok=True)
 
     async def add_account(self, login: str, password: str,
-                          meta: dict, headless: bool = False) -> dict:
+                          meta: dict,
+                          headless: bool = False) -> dict:
         if self.store.count() >= 20:
             raise RuntimeError("limit 20 tiktok accounts")
-        account_id = f"tt_{int(time.time())}_{random.randint(1000, 9999)}"
+        account_id = (f"tt_{int(time.time())}_"
+                      f"{random.randint(1000, 9999)}")
         br = BotBrowser(account_id, headless=headless)
         try:
             await br.start()
@@ -111,19 +114,24 @@ class TikTokAdder:
                 await asyncio.sleep(1.0)
 
             if code_input:
-                code = await self.ask_code(f"TikTok код для {login}")
+                code = await self.ask_code(
+                    f"TikTok код для {login}")
                 if code and code.strip():
                     await code_input.click()
                     await human_type(page, code.strip())
-                    await asyncio.sleep(human_delay(0.3, 0.15))
-                    btn = await page.query_selector('button[type="submit"]')
+                    await asyncio.sleep(
+                        human_delay(0.3, 0.15))
+                    btn = await page.query_selector(
+                        'button[type="submit"]')
                     if btn:
                         pt = await self._center(btn)
                         if pt:
-                            await human_click(page, pt[0], pt[1])
+                            await human_click(page, pt[0],
+                                              pt[1])
                         else:
                             await btn.click()
-                    await asyncio.sleep(random.uniform(3.0, 5.0))
+                    await asyncio.sleep(
+                        random.uniform(3.0, 5.0))
 
             try:
                 await page.wait_for_url(
@@ -133,11 +141,13 @@ class TikTokAdder:
                     raise RuntimeError(
                         f"login failed, url={page.url}")
 
-            acc = self._finalize_meta(account_id, login, meta)
+            acc = self._finalize_meta(
+                account_id, login, meta)
             self.store.add(acc)
-            log.info("tiktok account added: %s (avatar=%s banner=%s)",
-                     account_id, bool(acc["avatar_path"]),
-                     bool(acc["banner_path"]))
+            log.info(
+                "tiktok account added: %s (avatar=%s banner=%s)",
+                account_id, bool(acc["avatar_path"]),
+                bool(acc["banner_path"]))
             return acc
         finally:
             try:
@@ -148,7 +158,7 @@ class TikTokAdder:
     def _finalize_meta(self, account_id: str, login: str,
                        meta: dict) -> dict:
         name = meta.get("name") or f"user_{account_id[-4:]}"
-        topic = meta.get("topic", "lifestyle")
+        topic = meta.get("topic") or "auto"
         avatar_path = meta.get("avatar_path") or ""
         banner_path = meta.get("banner_path") or ""
 
@@ -156,7 +166,8 @@ class TikTokAdder:
             try:
                 avatar_path = str(generate_avatar(
                     seed=account_id,
-                    out_path=self.assets_dir / f"{account_id}_avatar.png",
+                    out_path=self.assets_dir /
+                    f"{account_id}_avatar.png",
                     nickname=name))
             except Exception as e:
                 log.warning("avatar failed: %s", e)
@@ -165,8 +176,9 @@ class TikTokAdder:
             try:
                 banner_path = str(generate_banner(
                     seed=account_id,
-                    out_path=self.assets_dir / f"{account_id}_banner.mp4",
-                    topic=topic))
+                    out_path=self.assets_dir /
+                    f"{account_id}_banner.mp4",
+                    topic=topic if topic != "auto" else ""))
             except Exception as e:
                 log.warning("banner failed: %s", e)
                 banner_path = ""
