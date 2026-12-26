@@ -1,5 +1,5 @@
 from __future__ import annotations
-import asyncio, json, random, re, time
+import asyncio, random, re, time
 from pathlib import Path
 from typing import Optional, Callable, Awaitable
 from core.logger import get_logger
@@ -31,7 +31,6 @@ class TradingBot:
         self.state_file = state_dir / f"trading_{account_id}.json"
         self.state = self._load_state()
         self._stop = False
-        self._last_trade_ts = 0.0
         self._where = f"trading:{account_id}"
         self._captcha: Optional[CaptchaSolver] = None
 
@@ -187,14 +186,14 @@ class TradingBot:
                 if attempt > 1:
                     prompt += f" (попытка {attempt}, предыдущий не подошёл)"
                 code = await self.ask_code(prompt)
-            if not code:
+            if not code or not code.strip():
                 log.warning("[%s] код не введён (попытка %d)",
                             self.account_id, attempt)
                 await asyncio.sleep(random.uniform(2, 4))
                 continue
 
             self._learn("login", f"code attempt {attempt}", "enter_code")
-            await self._enter_code(code)
+            await self._enter_code(code.strip())
             await asyncio.sleep(random.uniform(2.5, 5.0))
 
             ok = await self._check_login_success()
@@ -220,10 +219,12 @@ class TradingBot:
 
     async def _enter_code(self, code: str) -> None:
         page = self.browser.page
+        code_s = re.sub(r"\D", "", code or "")
+        if not code_s:
+            return
         digits = await page.query_selector_all(
             'input[inputmode="numeric"], input[maxlength="1"]')
         if len(digits) >= 4:
-            code_s = re.sub(r"\D", "", code)
             for i, ch in enumerate(code_s[:len(digits)]):
                 try:
                     await digits[i].click()
@@ -235,21 +236,22 @@ class TradingBot:
             inp = await self._find("code_input")
             if inp:
                 await inp.click()
-                await human_type(page, re.sub(r"\D", "", code))
+                await human_type(page, code_s)
 
     async def _clear_code_fields(self) -> None:
         page = self.browser.page
         try:
             digits = await page.query_selector_all(
                 'input[inputmode="numeric"], input[maxlength="1"]')
-            for d in digits:
-                try:
-                    await d.click()
-                    await page.keyboard.press("Control+A")
-                    await page.keyboard.press("Backspace")
-                except Exception:
-                    continue
-            if not digits:
+            if digits:
+                for d in digits:
+                    try:
+                        await d.click()
+                        await page.keyboard.press("Control+A")
+                        await page.keyboard.press("Backspace")
+                    except Exception:
+                        continue
+            else:
                 inp = await self._find("code_input", timeout=2000)
                 if inp:
                     await inp.click()
@@ -277,12 +279,15 @@ class TradingBot:
             pass
         try:
             body = (await page.inner_text("body")).lower()
-            if "баланс" in body or "balance" in body or \
-               "демо" in body or "demo" in body:
-                return True
-            if "неверный код" in body or "incorrect" in body or \
-               "wrong code" in body:
+            markers_ok = ("баланс", "balance", "демо", "demo",
+                          "торговля", "trade", "актив", "asset",
+                          "счёт", "счет", "account")
+            markers_bad = ("неверный код", "incorrect", "wrong code",
+                           "invalid code", "ошибка кода")
+            if any(m in body for m in markers_bad):
                 return False
+            if any(m in body for m in markers_ok):
+                return True
         except Exception:
             pass
         return False
@@ -335,8 +340,12 @@ class TradingBot:
             opener = await self._find("topup_open", timeout=3500)
             if not opener:
                 opener = await page.query_selector(
-                    'button:has-text("+"), [data-testid*="topup" i], '
-                    '[class*="topup" i] button, [class*="deposit" i]')
+                    '[data-testid*="topup" i], '
+                    '[class*="topup" i] button, '
+                    '[class*="deposit" i] button')
+            if not opener:
+                opener = await page.query_selector(
+                    'button:has-text("+")')
             if opener:
                 await self._click_el(opener)
                 await asyncio.sleep(random.uniform(1.0, 2.2))
@@ -355,16 +364,17 @@ class TradingBot:
                 else:
                     self._learn("topup", "btn not found", "skip topup")
             else:
-                self._learn("topup", "amount input not found", "skip topup")
+                self._learn("topup", "amount input not found",
+                            "skip topup")
         except Exception as e:
             self._learn("topup", str(e), "skip topup")
 
     async def _set_amount_pct(self) -> None:
         page = self.browser.page
         bal = await self._read_balance()
-        if bal is None:
-            return
-        amount = max(1.0, round(bal * self.cfg["trade_pct"], 2))
+        amount = 1.0
+        if bal is not None:
+            amount = max(1.0, round(bal * self.cfg["trade_pct"], 2))
         inp = await self._find("amount_input", timeout=3500)
         if not inp:
             return
@@ -386,7 +396,8 @@ class TradingBot:
         try:
             txt = await page.inner_text("body")
             m = re.search(r"(\d{1,2})\s*сек", txt)
-            if m and int(m.group(1)) < self.cfg["min_close_seconds"] and sel:
+            if m and int(m.group(1)) < self.cfg["min_close_seconds"] \
+                    and sel:
                 await self._click_el(sel)
                 await asyncio.sleep(random.uniform(0.4, 0.9))
                 opt = await self._find("expiry_opt", timeout=2000)
@@ -451,21 +462,21 @@ class TradingBot:
         page = self.browser.page
         try:
             res = await page.evaluate("""() => {
-                const upHints = ["up", "bull", "green", "рост", "вверх", "▲", "↑"];
-                const downHints = ["down", "bear", "red", "падение", "вниз", "▼", "↓"];
+                const upHints = ["up", "bull", "green",
+                                 "рост", "вверх", "▲", "↑"];
+                const downHints = ["down", "bear", "red",
+                                   "падение", "вниз", "▼", "↓"];
                 const all = document.querySelectorAll(
-                    '[class*="trend" i], [class*="direction" i], ' +
-                    '[class*="arrow" i], [class*="price" i], ' +
                     '[data-direction], [data-trend], ' +
                     '[aria-label*="up" i], [aria-label*="down" i], ' +
-                    '[class*="chart" i] span, [class*="chart" i] svg');
+                    '[class*="trend" i], [class*="direction" i]');
                 let up = 0, down = 0;
                 for (const el of all) {
-                    const txt = ((el.innerText || '') + ' ' +
-                        (el.getAttribute('class') || '') + ' ' +
-                        (el.getAttribute('aria-label') || '') + ' ' +
-                        (el.getAttribute('data-direction') || '') + ' ' +
-                        (el.getAttribute('data-trend') || '')).toLowerCase();
+                    const txt = ((el.getAttribute('data-direction') || '') +
+                        ' ' + (el.getAttribute('data-trend') || '') +
+                        ' ' + (el.getAttribute('aria-label') || '') +
+                        ' ' + (el.getAttribute('class') || '') +
+                        ' ' + (el.innerText || '')).toLowerCase();
                     if (!txt) continue;
                     if (upHints.some(h => txt.includes(h))) up++;
                     if (downHints.some(h => txt.includes(h))) down++;
@@ -495,8 +506,11 @@ class TradingBot:
                 for (const s of sels) {
                     const el = document.querySelector(s);
                     if (el) {
-                        const t = (el.innerText || '').replace(/[^\\d.,]/g, '');
-                        const n = parseFloat(t.replace(',', '.'));
+                        const raw = (el.innerText || '')
+                            .replace(/\\s+/g, '')
+                            .replace(/[^\\d.,]/g, '');
+                        const t = raw.replace(',', '.');
+                        const n = parseFloat(t);
                         if (!isNaN(n)) return n;
                     }
                 }
@@ -521,14 +535,17 @@ class TradingBot:
         key = "buy_btn" if direction == "buy" else "sell_btn"
         btn = await self._find(key, timeout=4000)
         if not btn:
+            await asyncio.sleep(random.uniform(1.0, 2.0))
+            btn = await self._find(key, timeout=4000)
+        if not btn:
             log.warning("[%s] trade button not found (%s)",
                         self.account_id, direction)
+            self._learn("trade", f"{key} not found", "skip")
             return
         await self._click_el(btn)
         await asyncio.sleep(random.uniform(0.8, 1.6))
-        self._last_trade_ts = time.time()
         self.state["trades"].append({
-            "ts": self._last_trade_ts, "dir": direction,
+            "ts": time.time(), "dir": direction,
             "pair": self.cfg["pair"], "pct": self.cfg["trade_pct"]})
         self.state["trades"] = self.state["trades"][-200:]
         self._save_state()
@@ -539,9 +556,11 @@ class TradingBot:
         try:
             txt = await el.inner_text() if el else \
                 await self.browser.page.inner_text("body")
-            m = re.search(r"(\d[\d\s\u00a0]{2,})\s*[₽$]", txt or "")
+            txt = (txt or "").replace("\u00a0", " ")
+            m = re.search(
+                r"(\d[\d\s]{2,})\s*(?:[₽$€]|USD|RUB|EUR)", txt)
             if m:
-                return float(m.group(1).replace(" ", "").replace("\u00a0", ""))
+                return float(m.group(1).replace(" ", ""))
         except Exception:
             pass
         return None
