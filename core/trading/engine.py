@@ -15,6 +15,7 @@ from ui.pages.screen_page import bus as frame_bus
 
 log = get_logger("vortex.trading")
 
+
 class TradingBot:
     def __init__(self, account_id: str, cfg: dict, browser: BotBrowser,
                  state_dir: Path, creds: dict,
@@ -44,7 +45,7 @@ class TradingBot:
             except Exception:
                 pass
         return {"lessons": [], "trades": [], "balance": 0.0,
-                "demo": True, "logged_in": False}
+                "demo": True, "logged_in": False, "code_attempts": 0}
 
     def _save_state(self) -> None:
         self.state_dir.mkdir(parents=True, exist_ok=True)
@@ -164,10 +165,12 @@ class TradingBot:
             page, "trading",
             ["start_trade", "email_input", "policy_checkbox",
              "continue_btn", "code_input"])
+
         btn = await self._find("start_trade")
         if btn:
             await self._click_el(btn)
             await asyncio.sleep(random.uniform(1.5, 3.0))
+
         email_in = await self._find("email_input")
         if not email_in:
             self.state["logged_in"] = True
@@ -185,25 +188,116 @@ class TradingBot:
             await self._click_el(cont)
             await asyncio.sleep(random.uniform(1.5, 3.0))
         await self._guard_captcha()
-        if self.ask_code:
-            code = await self.ask_code(
-                f"BinoDex код для {self.creds['email']}")
-            digits = await page.query_selector_all(
-                'input[inputmode="numeric"], input[maxlength="1"]')
-            if len(digits) >= 4:
-                for i, ch in enumerate(code.strip()[:len(digits)]):
+
+        max_attempts = 4
+        for attempt in range(1, max_attempts + 1):
+            if self._stop:
+                return
+            code = None
+            if self.ask_code:
+                prompt = f"BinoDex код для {self.creds['email']}"
+                if attempt > 1:
+                    prompt += f" (попытка {attempt}, предыдущий не подошёл)"
+                code = await self.ask_code(prompt)
+            if not code:
+                log.warning("[%s] код не введён (попытка %d)",
+                            self.account_id, attempt)
+                await asyncio.sleep(random.uniform(2, 4))
+                continue
+
+            self._learn("login", f"code attempt {attempt}", "enter_code")
+            await self._enter_code(code)
+            await asyncio.sleep(random.uniform(2.5, 5.0))
+
+            ok = await self._check_login_success()
+            if ok:
+                log.info("[%s] login OK (attempt %d)",
+                         self.account_id, attempt)
+                self.state["logged_in"] = True
+                self.state["code_attempts"] = attempt
+                self._save_state()
+                return
+            log.warning("[%s] код не подошёл (attempt %d)",
+                        self.account_id, attempt)
+            heal.learn(self._where, "wrong_code", "retry_with_new_code")
+            await self._clear_code_fields()
+            await asyncio.sleep(random.uniform(1.5, 3.0))
+
+        self.state["logged_in"] = False
+        self.state["code_attempts"] = max_attempts
+        self._save_state()
+        log.error("[%s] login failed after %d attempts",
+                  self.account_id, max_attempts)
+        raise RuntimeError("login_failed")
+
+    async def _enter_code(self, code: str) -> None:
+        page = self.browser.page
+        digits = await page.query_selector_all(
+            'input[inputmode="numeric"], input[maxlength="1"]')
+        if len(digits) >= 4:
+            code_s = re.sub(r"\D", "", code)
+            for i, ch in enumerate(code_s[:len(digits)]):
+                try:
                     await digits[i].click()
                     await page.keyboard.type(ch)
                     await asyncio.sleep(random.uniform(0.08, 0.22))
-            else:
-                inp = await self._find("code_input")
+                except Exception:
+                    continue
+        else:
+            inp = await self._find("code_input")
+            if inp:
+                await inp.click()
+                await human_type(page, re.sub(r"\D", "", code))
+
+    async def _clear_code_fields(self) -> None:
+        page = self.browser.page
+        try:
+            digits = await page.query_selector_all(
+                'input[inputmode="numeric"], input[maxlength="1"]')
+            for d in digits:
+                try:
+                    await d.click()
+                    await page.keyboard.press("Control+A")
+                    await page.keyboard.press("Backspace")
+                except Exception:
+                    continue
+            if not digits:
+                inp = await self._find("code_input", timeout=2000)
                 if inp:
                     await inp.click()
-                    await human_type(page, code)
-        await asyncio.sleep(random.uniform(2.5, 5.0))
-        self.state["logged_in"] = True
-        self._save_state()
-        log.info("[%s] login flow done", self.account_id)
+                    await page.keyboard.press("Control+A")
+                    await page.keyboard.press("Backspace")
+        except Exception:
+            pass
+
+    async def _check_login_success(self) -> bool:
+        page = self.browser.page
+        try:
+            still_code = await page.query_selector(
+                'input[inputmode="numeric"], input[maxlength="1"]')
+            if still_code and await still_code.is_visible():
+                return False
+        except Exception:
+            pass
+        try:
+            el = await page.query_selector(
+                '[data-testid="buy"], button:has-text("КУПИТЬ"), '
+                'button:has-text("Начать торговать"), canvas')
+            if el and await el.is_visible():
+                return True
+        except Exception:
+            pass
+        try:
+            body = (await page.inner_text("body")).lower()
+            if "баланс" in body or "balance" in body or \
+               "демо" in body or "demo" in body:
+                return True
+            if "неверный код" in body or "incorrect" in body or \
+               "wrong code" in body:
+                return False
+        except Exception:
+            pass
+        return False
 
     async def _trade_tick(self) -> None:
         await self.sel_sync.ensure_domain(
@@ -314,6 +408,18 @@ class TradingBot:
             pass
 
     async def _detect_direction(self) -> Optional[str]:
+        res = await self._detect_canvas()
+        if res is not None:
+            return res
+        res = await self._detect_dom()
+        if res is not None:
+            return res
+        res = await self._detect_price_trend()
+        if res is not None:
+            return res
+        return None
+
+    async def _detect_canvas(self) -> Optional[str]:
         page = self.browser.page
         try:
             data = await page.evaluate("""() => {
@@ -342,21 +448,85 @@ class TradingBot:
                 return {up, down};
             }""")
             if not data:
-                log.warning("[%s] canvas not found — reload + retry",
-                            self.account_id)
-                heal.learn(self._where, "canvas_missing", "reload_page")
-                await asyncio.sleep(random.uniform(2.0, 4.0))
                 return None
             if data["up"] == 0 and data["down"] == 0:
-                log.info("[%s] chart empty — ждём", self.account_id)
                 return None
             if data["up"] > data["down"] * 1.15:
                 return "buy"
             if data["down"] > data["up"] * 1.15:
                 return "sell"
             return None
-        except Exception as e:
-            self._learn("direction", str(e), "retry")
+        except Exception:
+            return None
+
+    async def _detect_dom(self) -> Optional[str]:
+        page = self.browser.page
+        try:
+            res = await page.evaluate("""() => {
+                const upHints = ["up", "bull", "green", "рост", "вверх", "▲", "↑"];
+                const downHints = ["down", "bear", "red", "падение", "вниз", "▼", "↓"];
+                const all = document.querySelectorAll(
+                    '[class*="trend" i], [class*="direction" i], ' +
+                    '[class*="arrow" i], [class*="price" i], ' +
+                    '[data-direction], [data-trend], ' +
+                    '[aria-label*="up" i], [aria-label*="down" i], ' +
+                    '[class*="chart" i] span, [class*="chart" i] svg');
+                let up = 0, down = 0;
+                for (const el of all) {
+                    const txt = ((el.innerText || '') + ' ' +
+                        (el.getAttribute('class') || '') + ' ' +
+                        (el.getAttribute('aria-label') || '') + ' ' +
+                        (el.getAttribute('data-direction') || '') + ' ' +
+                        (el.getAttribute('data-trend') || '')).toLowerCase();
+                    if (!txt) continue;
+                    if (upHints.some(h => txt.includes(h))) up++;
+                    if (downHints.some(h => txt.includes(h))) down++;
+                }
+                if (!up && !down) return null;
+                return {up, down};
+            }""")
+            if not res:
+                return None
+            if res["up"] > res["down"] * 1.15:
+                return "buy"
+            if res["down"] > res["up"] * 1.15:
+                return "sell"
+            return None
+        except Exception:
+            return None
+
+    async def _detect_price_trend(self) -> Optional[str]:
+        page = self.browser.page
+        try:
+            js = """() => {
+                const sels = ['[data-testid*="price" i]',
+                              '[class*="price" i]',
+                              '[class*="quote" i]',
+                              '[class*="current" i]',
+                              '[aria-label*="цена" i]'];
+                for (const s of sels) {
+                    const el = document.querySelector(s);
+                    if (el) {
+                        const t = (el.innerText || '').replace(/[^\\d.,]/g, '');
+                        const n = parseFloat(t.replace(',', '.'));
+                        if (!isNaN(n)) return n;
+                    }
+                }
+                return null;
+            }"""
+            p1 = await page.evaluate(js)
+            if p1 is None:
+                return None
+            await asyncio.sleep(random.uniform(1.5, 2.5))
+            p2 = await page.evaluate(js)
+            if p2 is None:
+                return None
+            if p2 > p1 * 1.0001:
+                return "buy"
+            if p2 < p1 * 0.9999:
+                return "sell"
+            return None
+        except Exception:
             return None
 
     async def _open_trade(self, direction: str) -> None:
