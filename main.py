@@ -34,15 +34,19 @@ APP_DIR = cfg_store.app_dir()
 DATA_DIR = APP_DIR / "data"
 DATA_DIR.mkdir(parents=True, exist_ok=True)
 
+
 class AsyncBridge(QObject):
     code_requested = pyqtSignal(str, object)
     status = pyqtSignal(str)
 
+
 bridge = AsyncBridge()
+
 
 def _run_loop(loop: asyncio.AbstractEventLoop) -> None:
     asyncio.set_event_loop(loop)
     loop.run_forever()
+
 
 def make_ask_code(loop: asyncio.AbstractEventLoop):
     async def ask_code(prompt: str) -> str:
@@ -50,6 +54,7 @@ def make_ask_code(loop: asyncio.AbstractEventLoop):
         bridge.code_requested.emit(prompt, fut)
         return await fut
     return ask_code
+
 
 class VortexApp:
     def __init__(self, app: QApplication):
@@ -125,7 +130,6 @@ class VortexApp:
                     log.error("bootstrap failed: %s", e)
             self.shell.set_status("warming engines…")
             warm_all_threadsafe(self.loop)
-            # АВТОЗАПУСК ботов
             self._autostart_if_ready()
 
         threading.Thread(target=worker, daemon=True).start()
@@ -180,7 +184,6 @@ class VortexApp:
             for b in bots
         ])
 
-        # если аккаунты появились позже — автозапуск при следующем шансе
         if bots and not self._autostarted:
             QTimer.singleShot(1500, self._autostart_if_ready)
 
@@ -232,6 +235,7 @@ class VortexApp:
             pass
         time.sleep(0.3)
 
+
 def main() -> int:
     app = QApplication(sys.argv)
     app.setApplicationName("VortexBots")
@@ -258,6 +262,7 @@ def main() -> int:
         lambda p, f: QTimer.singleShot(0, lambda: _handle_code(p, f)))
 
     return app.exec()
+
 
 if __name__ == "__main__":
     sys.exit(main())
