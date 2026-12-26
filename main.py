@@ -1,5 +1,5 @@
 from __future__ import annotations
-import os, sys, asyncio, threading, signal, time
+import os, sys, asyncio, threading, signal, time, json
 from pathlib import Path
 
 os.environ.setdefault("QT_ENABLE_HIGHDPI_SCALING", "1")
@@ -8,18 +8,13 @@ os.environ.setdefault("PYTHONIOENCODING", "utf-8")
 
 from PyQt6.QtCore import QTimer, QObject, pyqtSignal
 from PyQt6.QtGui import QIcon
-from PyQt6.QtWidgets import QApplication, QInputDialog
+from PyQt6.QtWidgets import QApplication
 
 from config import store as cfg_store
 from core.logger import get_logger, set_level
 from core.manager import BotManager, BotTask
 from core.bootstrap import ensure_all, is_bootstrapped
 from ui.shell import Shell
-from ui.pages.main import MainPage
-from ui.pages.settings import SettingsPage
-from ui.pages.tiktok_page import TikTokPage
-from ui.pages.chart_page import ChartPage
-from ui.pages.screen_page import ScreenPage
 from core.tiktok.session import TikTokAccountStore, TikTokAdder
 from core.trading.account import TradingAccountStore
 from core.tiktok.engine import TikTokBot
@@ -27,8 +22,9 @@ from core.tiktok.generator import VideoGenerator
 from core.trading.engine import TradingBot
 from core.browser import BotBrowser
 from core.browser_selector import pick_engine
-from core.browser_warmup import warm_all_threadsafe
 from core.selectors import SelectorRegistry
+from core.selfcheck import selfcheck
+from core.planner import planner
 
 log = get_logger("vortex.main")
 
@@ -44,7 +40,6 @@ except Exception:
 
 class AsyncBridge(QObject):
     code_requested = pyqtSignal(str, object)
-    status = pyqtSignal(str)
 
 
 bridge = AsyncBridge()
@@ -91,68 +86,54 @@ class VortexApp:
         self.tt_store = TikTokAccountStore(DATA_DIR)
         self.tr_store = TradingAccountStore(DATA_DIR)
         self.selectors = SelectorRegistry(DATA_DIR)
-
         self.generator = VideoGenerator(
             self.cfg["tiktok"], DATA_DIR / "videos")
-
         self.manager = BotManager()
 
         self.shell = Shell()
-        if (APP_DIR / "VortexBots.ico").exists():
-            self.shell.setWindowIcon(
-                QIcon(str(APP_DIR / "VortexBots.ico")))
+        self.bridge = self.shell.bridge
 
-        self.main_page = MainPage(manager=self.manager)
-        self.settings_page = SettingsPage()
-        self.tiktok_page = TikTokPage(
-            self.tt_store,
-            adder=TikTokAdder(self.tt_store,
-                              make_ask_code(self.loop)),
-            loop=self.loop)
-        self.chart_page = ChartPage(
-            self.tr_store, self.cfg["trading"]["site"])
-        self.screen_page = ScreenPage()
+        self.bridge.startRequested.connect(self.start_all)
+        self.bridge.stopRequested.connect(self.stop_all)
+        self.bridge.restartRequested.connect(self.restart_all)
+        self.bridge.tiktokAddRequested.connect(self._add_tiktok)
+        self.bridge.tradingAddRequested.connect(self._add_trading)
+        self.bridge.removeAccountRequested.connect(self._remove_account)
+        self.bridge.configSaveRequested.connect(self._save_cfg)
+        self.bridge.configGetRequested.connect(self._send_cfg)
+        self.bridge.accountsGetRequested.connect(self._send_accounts)
 
-        self.shell.register_page("main", self.main_page)
-        self.shell.register_page("tiktok", self.tiktok_page)
-        self.shell.register_page("screen", self.screen_page)
-        self.shell.register_page("chart", self.chart_page)
-        self.shell.register_page("settings", self.settings_page)
+        self._code_future = None
+        self.bridge.codeRequested.connect(self._on_code_requested)
 
         self._rebuild_bots()
+        self._send_accounts()
+        self._send_cfg()
+        self._send_kpis()
 
-        self.shell.start_requested.connect(self.start_all)
-        self.shell.stop_requested.connect(self.stop_all)
-        self.shell.restart_requested.connect(self.restart_all)
-        self.settings_page.saved.connect(self._on_settings_saved)
-        self.tiktok_page.account_added.connect(
-            lambda _a: self._rebuild_bots())
-        self.tiktok_page.account_removed.connect(
-            lambda _a: self._rebuild_bots())
-        self.chart_page.account_added.connect(
-            lambda _a: self._rebuild_bots())
-        self.chart_page.account_removed.connect(
-            lambda _a: self._rebuild_bots())
-
-        self._status_timer = QTimer(self.shell)
-        self._status_timer.timeout.connect(self._refresh_status)
-        self._status_timer.start(1000)
+        self._timer = QTimer(self.shell)
+        self._timer.timeout.connect(self._tick_ui)
+        self._timer.start(1000)
 
         self.shell.show()
         log.info("vortex started, data=%s", DATA_DIR)
         self._run_bootstrap_async()
 
+    # ---------- bootstrap ----------
+
     def _run_bootstrap_async(self) -> None:
         def worker():
             if not is_bootstrapped():
-                self.shell.set_status(
-                    "first-run setup: check deps, browsers, ffmpeg…")
+                self.shell.set_status("check deps, browsers, ffmpeg…")
                 try:
                     ensure_all(self.cfg)
                 except Exception as e:
                     log.error("bootstrap failed: %s", e)
-            self.shell.set_status("warming engines…")
-            warm_all_threadsafe(self.loop)
+            self.shell.set_status("self-check…")
+            try:
+                selfcheck(self.cfg)
+            except Exception as e:
+                log.warning("selfcheck: %s", e)
             try:
                 from core.llm import LLM
                 llm = LLM(self.cfg.get("llm") or {})
@@ -179,6 +160,85 @@ class VortexApp:
         self.shell.set_status("autostart: starting bots…")
         self.start_all()
 
+    # ---------- bridge handlers ----------
+
+    def _on_code_requested(self, prompt: str) -> None:
+        # код запрашивается из web-UI; ответ придёт через bridge.submitCode
+        log.info("code requested: %s", prompt)
+
+    def _send_accounts(self) -> None:
+        payload = {
+            "tiktok": [
+                {"id": a["id"], "login": a.get("login", ""),
+                 "topic": a.get("topic", "auto")}
+                for a in self.tt_store.accounts],
+            "trading": [
+                {"id": a["id"], "email": a.get("email", ""),
+                 "demo": a.get("demo", True)}
+                for a in self.tr_store.accounts],
+        }
+        self.bridge.accountsChanged.emit(
+            json.dumps(payload, ensure_ascii=False))
+
+    def _send_cfg(self) -> None:
+        try:
+            data = cfg_store.load()
+            self.bridge.configChanged.emit(
+                json.dumps(data, ensure_ascii=False, indent=2))
+        except Exception as e:
+            log.warning("send cfg: %s", e)
+
+    def _save_cfg(self, payload: str) -> None:
+        try:
+            data = json.loads(payload)
+            cfg_store.save(data)
+            self.cfg = cfg_store.load()
+            set_level(self.cfg["runtime"]["log_level"])
+            self._rebuild_bots()
+            self._send_cfg()
+            self.shell.set_status("settings saved")
+        except Exception as e:
+            log.error("save cfg: %s", e)
+
+    def _add_tiktok(self, login: str, password: str) -> None:
+        def run():
+            try:
+                adder = TikTokAdder(
+                    self.tt_store, make_ask_code(self.loop))
+                fut = asyncio.run_coroutine_threadsafe(
+                    adder.add_account(login, password, {}), self.loop)
+                acc = fut.result()
+                self._send_accounts()
+                self._rebuild_bots()
+                self.shell.set_status(f"tiktok added: {acc['id']}")
+            except Exception as e:
+                log.error("add tiktok: %s", e)
+                self.shell.set_status(f"tiktok error: {e}")
+        threading.Thread(target=run, daemon=True).start()
+
+    def _add_trading(self, email: str) -> None:
+        try:
+            acc = self.tr_store.add(email, demo=True)
+            self._send_accounts()
+            self._rebuild_bots()
+            self.shell.set_status(f"trading added: {acc['id']}")
+        except Exception as e:
+            log.error("add trading: %s", e)
+            self.shell.set_status(f"trading error: {e}")
+
+    def _remove_account(self, kind: str, account_id: str) -> None:
+        try:
+            if kind == "tiktok":
+                self.tt_store.remove(account_id)
+            elif kind == "trading":
+                self.tr_store.remove(account_id)
+            self._send_accounts()
+            self._rebuild_bots()
+        except Exception as e:
+            log.error("remove account: %s", e)
+
+    # ---------- bots ----------
+
     def _rebuild_bots(self) -> None:
         for bid in list(self.manager.list_bots()):
             self.manager.unregister(bid)
@@ -202,8 +262,7 @@ class VortexApp:
             engine = pick_engine(f"trading:{acc['id']}")
             browser = BotBrowser(acc["id"], headless=False,
                                  engine=engine)
-            creds = {"email": acc["email"],
-                     "password": acc.get("password", "")}
+            creds = {"email": acc["email"]}
             bot = TradingBot(acc["id"], self.cfg["trading"],
                              browser, DATA_DIR, creds,
                              ask_code=ask,
@@ -213,19 +272,7 @@ class VortexApp:
             task.engine = browser.engine
             self.manager.register(task)
 
-        bots = self.manager.list_bots()
-        tiles = []
-        for b in bots:
-            task = self.manager._tasks.get(b["bot_id"])
-            engine = getattr(task, "engine", "") if task else ""
-            tiles.append({
-                "id": b["bot_id"], "kind": b["kind"],
-                "title": b["bot_id"].split(":", 1)[-1],
-                "engine": engine})
-        self.screen_page.set_bots(tiles)
-
-        if bots and not self._autostarted:
-            QTimer.singleShot(1500, self._autostart_if_ready)
+        self._send_bots()
 
     def _asyncio_runner(self, bot):
         def runner():
@@ -238,6 +285,63 @@ class VortexApp:
                           type(bot).__name__, e)
                 raise
         return runner
+
+    def _send_bots(self) -> None:
+        bots = self.manager.list_bots()
+        payload = []
+        for b in bots:
+            task = self.manager._tasks.get(b["bot_id"])
+            engine = getattr(task, "engine", "") if task else ""
+            payload.append({
+                "id": b["bot_id"], "kind": b["kind"],
+                "alive": b.get("alive", False),
+                "engine": engine,
+                "title": b["bot_id"].split(":", 1)[-1],
+            })
+        self.bridge.botsChanged.emit(
+            json.dumps(payload, ensure_ascii=False))
+
+    def _send_kpis(self) -> None:
+        bots = self.manager.list_bots()
+        alive = sum(1 for b in bots if b.get("alive"))
+        tt = sum(1 for b in bots if b.get("kind") == "tiktok")
+        tr = sum(1 for b in bots if b.get("kind") == "trading")
+        posts = 0
+        try:
+            today = time.strftime("%Y-%m-%d")
+            for f in DATA_DIR.glob("tiktok_*.json"):
+                try:
+                    st = json.loads(f.read_text("utf-8"))
+                    if st.get("posted_date") == today:
+                        posts += int(st.get("posted_today", 0))
+                except Exception:
+                    continue
+        except Exception:
+            pass
+        captcha = 0
+        try:
+            cf = DATA_DIR / "captcha_memory.json"
+            if cf.exists():
+                data = json.loads(cf.read_text("utf-8"))
+                for strats in data.get("by_type", {}).values():
+                    for st in strats.values():
+                        captcha += st.get("wins", 0)
+        except Exception:
+            pass
+        payload = {
+            "alive": alive, "total": len(bots),
+            "tiktok": tt, "trading": tr,
+            "captcha": captcha, "posts": posts,
+        }
+        self.bridge.kpisChanged.emit(
+            json.dumps(payload, ensure_ascii=False))
+
+    def _tick_ui(self) -> None:
+        try:
+            self._send_bots()
+            self._send_kpis()
+        except Exception:
+            pass
 
     def start_all(self) -> None:
         self.shell.set_status("starting bots…")
@@ -253,21 +357,6 @@ class VortexApp:
         self.shell.set_status("restarting bots…")
         threading.Thread(target=self.manager.restart_all,
                          daemon=True).start()
-
-    def _on_settings_saved(self) -> None:
-        self.cfg = cfg_store.load()
-        set_level(self.cfg["runtime"]["log_level"])
-        self._rebuild_bots()
-        self.shell.set_status("settings applied")
-
-    def _refresh_status(self) -> None:
-        bots = self.manager.list_bots()
-        alive = sum(1 for b in bots if b.get("alive"))
-        if not bots:
-            self.shell.set_status("idle · no bots")
-        else:
-            self.shell.set_status(
-                f"{alive}/{len(bots)} bots alive")
 
     def shutdown(self) -> None:
         log.info("shutdown requested")
@@ -291,8 +380,9 @@ def main() -> int:
     app = QApplication(sys.argv)
     app.setApplicationName("VortexBots")
     app.setApplicationDisplayName("Vortex")
-    if (APP_DIR / "VortexBots.ico").exists():
-        app.setWindowIcon(QIcon(str(APP_DIR / "VortexBots.ico")))
+    ico = APP_DIR / "VortexBots.ico"
+    if ico.exists():
+        app.setWindowIcon(QIcon(str(ico)))
 
     vortex = VortexApp(app)
 
@@ -302,17 +392,6 @@ def main() -> int:
 
     signal.signal(signal.SIGINT, _on_sigint)
     app.aboutToQuit.connect(vortex.shutdown)
-
-    def _handle_code(prompt: str, fut):
-        code, ok = QInputDialog.getText(
-            None, "Код подтверждения", prompt)
-        if not ok:
-            code = ""
-        if not fut.done():
-            fut.set_result(code)
-    bridge.code_requested.connect(
-        lambda p, f: QTimer.singleShot(
-            0, lambda: _handle_code(p, f)))
 
     return app.exec()
 
