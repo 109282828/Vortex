@@ -1,10 +1,11 @@
 from __future__ import annotations
-import json, os, tempfile, base64, hashlib
+import json, os, sys, tempfile, base64, hashlib
 from pathlib import Path
 from cryptography.fernet import Fernet
 
 APP = "VortexBots"
 SECRET_FIELDS = ("password", "token", "cookies", "api_key")
+
 
 def app_dir() -> Path:
     base = os.environ.get("APPDATA") or str(Path.home())
@@ -12,11 +13,14 @@ def app_dir() -> Path:
     p.mkdir(parents=True, exist_ok=True)
     return p
 
+
 def config_path() -> Path:
     return app_dir() / "config.json"
 
+
 def key_path() -> Path:
     return app_dir() / "key.bin"
+
 
 def _get_fernet() -> Fernet:
     kp = key_path()
@@ -29,11 +33,14 @@ def _get_fernet() -> Fernet:
             pass
     return Fernet(kp.read_bytes())
 
+
 def _encrypt_str(s: str) -> str:
     return _get_fernet().encrypt(s.encode("utf-8")).decode("ascii")
 
+
 def _decrypt_str(s: str) -> str:
     return _get_fernet().decrypt(s.encode("ascii")).decode("utf-8")
+
 
 def _walk_mask(obj):
     if isinstance(obj, dict):
@@ -44,6 +51,7 @@ def _walk_mask(obj):
         return [_walk_mask(x) for x in obj]
     return obj
 
+
 def _walk_unmask(obj):
     if isinstance(obj, dict):
         return {k: (_decrypt_str(v) if k in SECRET_FIELDS and
@@ -53,30 +61,64 @@ def _walk_unmask(obj):
         return [_walk_unmask(x) for x in obj]
     return obj
 
-def _default_config() -> dict:
-    """Ищем defaults.json рядом с exe/модулем или в _MEIPASS.
-    Если нигде нет — возвращаем встроенный fallback."""
-    candidates = []
+
+def _exe_dir() -> Path:
     try:
-        candidates.append(Path(__file__).with_name("defaults.json"))
+        if getattr(sys, "frozen", False):
+            return Path(sys.executable).resolve().parent
     except Exception:
         pass
     try:
-        meipass = os.environ.get("_MEIPASS")
-        if meipass:
-            candidates.append(Path(meipass) / "config" / "defaults.json")
+        return Path(sys.argv[0]).resolve().parent
+    except Exception:
+        return Path.cwd()
+
+
+def _meipass_dir() -> Path | None:
+    try:
+        p = getattr(sys, "_MEIPASS", None) or os.environ.get("_MEIPASS")
+        if p:
+            return Path(p)
+    except Exception:
+        pass
+    return None
+
+
+def _candidate_defaults_paths() -> list[Path]:
+    out: list[Path] = []
+    try:
+        out.append(Path(__file__).resolve().with_name("defaults.json"))
     except Exception:
         pass
     try:
-        candidates.append(Path.cwd() / "config" / "defaults.json")
+        out.append(Path(__file__).resolve().parent /
+                   "config" / "defaults.json")
     except Exception:
         pass
-    for p in candidates:
-        try:
-            if p.exists():
-                return json.loads(p.read_text(encoding="utf-8"))
-        except Exception:
+    mp = _meipass_dir()
+    if mp:
+        out.append(mp / "config" / "defaults.json")
+        out.append(mp / "defaults.json")
+    exe = _exe_dir()
+    out.append(exe / "config" / "defaults.json")
+    out.append(exe / "defaults.json")
+    out.append(exe / "_internal" / "config" / "defaults.json")
+    out.append(app_dir() / "defaults.json")
+    out.append(app_dir() / "config" / "defaults.json")
+    out.append(Path.cwd() / "config" / "defaults.json")
+    out.append(Path.cwd() / "defaults.json")
+    seen = set()
+    uniq = []
+    for p in out:
+        key = str(p)
+        if key in seen:
             continue
+        seen.add(key)
+        uniq.append(p)
+    return uniq
+
+
+def _builtin_defaults() -> dict:
     return {
         "tiktok": {
             "max_accounts": 20, "warmup_hours": 24,
@@ -104,41 +146,70 @@ def _default_config() -> dict:
         },
         "ui": {
             "theme": "vortex-dark", "accent": "#ff2fbf",
-            "accent2": "#7a3cff", "anim_ms": 180, "grid_max": 40,
+            "accent2": "#7a3cff", "anim_ms": 180,
+            "grid_max": 40,
         },
         "runtime": {
             "log_level": "INFO", "log_rotate_mb": 10,
-            "auto_restart": True, "restart_backoff_s": [3, 15],
+            "auto_restart": True,
+            "restart_backoff_s": [3, 15],
             "smoke_tests": True,
         },
         "voice": {
-            "use_xtts": True, "speaker_wav": "", "language": "ru",
+            "use_xtts": True, "speaker_wav": "",
+            "language": "ru",
         },
         "llm": {
             "ollama_url": "http://localhost:11434", "model": "",
         },
     }
 
+
+def _load_defaults() -> dict:
+    for p in _candidate_defaults_paths():
+        try:
+            if p.exists() and p.is_file():
+                data = json.loads(p.read_text(encoding="utf-8"))
+                if isinstance(data, dict) and data:
+                    return data
+        except Exception:
+            continue
+    return _builtin_defaults()
+
+
 def load() -> dict:
     cp = config_path()
     if not cp.exists():
-        data = _default_config()
-        save(data)
+        data = _load_defaults()
+        try:
+            save(data)
+        except Exception:
+            pass
         return data
     try:
         raw = json.loads(cp.read_text(encoding="utf-8"))
+        if not isinstance(raw, dict):
+            raise ValueError("config is not dict")
     except Exception:
-        raw = _default_config()
-        save(raw)
+        raw = _load_defaults()
+        try:
+            save(raw)
+        except Exception:
+            pass
         return raw
-    return _walk_unmask(raw)
+    try:
+        return _walk_unmask(raw)
+    except Exception:
+        return raw
+
 
 def save(data: dict) -> None:
     cp = config_path()
     masked = _walk_mask(data)
     payload = json.dumps(masked, indent=2, ensure_ascii=False)
     tmp = tempfile.NamedTemporaryFile("w", dir=str(app_dir()),
-                                      delete=False, encoding="utf-8")
+                                      delete=False,
+                                      encoding="utf-8")
     try:
         tmp.write(payload)
         tmp.flush()
@@ -148,6 +219,7 @@ def save(data: dict) -> None:
     finally:
         if os.path.exists(tmp.name):
             os.unlink(tmp.name)
+
 
 def fingerprint(seed: str) -> dict:
     h = hashlib.sha256(seed.encode()).digest()
