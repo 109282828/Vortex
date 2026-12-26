@@ -1,20 +1,18 @@
 from __future__ import annotations
-from pathlib import Path
 from PyQt6.QtCore import Qt, pyqtSignal, QThread
 from PyQt6.QtWidgets import (QWidget, QVBoxLayout, QHBoxLayout, QLabel,
                              QPushButton, QListWidget, QListWidgetItem,
-                             QDialog, QFormLayout, QLineEdit, QComboBox,
-                             QFileDialog, QMessageBox, QFrame)
+                             QDialog, QFormLayout, QLineEdit,
+                             QMessageBox, QFrame)
 from ui import theme
 from core.tiktok.session import TikTokAccountStore
 
-TOPICS = ["lifestyle", "money", "fitness", "food", "tech", "travel"]
 
 class AddTikTokDialog(QDialog):
     def __init__(self, parent=None):
         super().__init__(parent)
-        self.setWindowTitle("Добавить TikTok-аккаунт")
-        self.setMinimumWidth(520)
+        self.setWindowTitle("Добавить TikTok")
+        self.setMinimumWidth(480)
         self.setStyleSheet(theme.qss())
         lay = QVBoxLayout(self)
         lay.setContentsMargins(22, 22, 22, 22)
@@ -22,31 +20,20 @@ class AddTikTokDialog(QDialog):
 
         form = QFormLayout()
         form.setVerticalSpacing(10)
-
         self.login = QLineEdit()
         self.login.setPlaceholderText("email / username")
         self.password = QLineEdit()
         self.password.setEchoMode(QLineEdit.EchoMode.Password)
-
-        self.name = QLineEdit()
-        self.name.setPlaceholderText("отображаемое имя аккаунта")
-        self.description = QLineEdit()
-        self.description.setPlaceholderText("описание профиля")
-
-        self.topic = QComboBox()
-        self.topic.addItems(TOPICS)
-
-        self.avatar_row = self._file_row("аватар (.png)", "Images (*.png)")
-        self.banner_row = self._file_row("баннер (видео)", "Videos (*.mp4 *.mov)")
-
         form.addRow("Логин", self.login)
         form.addRow("Пароль", self.password)
-        form.addRow("Имя аккаунта", self.name)
-        form.addRow("Описание", self.description)
-        form.addRow("Тема", self.topic)
-        form.addRow("Аватар", self.avatar_row)
-        form.addRow("Баннер", self.banner_row)
         lay.addLayout(form)
+
+        hint = QLabel(
+            "Тема определяется автоматически. Прогрев 24 ч, затем бот "
+            "сам ищет тренды, генерирует и публикует.")
+        hint.setProperty("class", "sub")
+        hint.setWordWrap(True)
+        lay.addWidget(hint)
 
         btns = QHBoxLayout()
         btns.addStretch(1)
@@ -60,45 +47,16 @@ class AddTikTokDialog(QDialog):
         btns.addWidget(ok)
         lay.addLayout(btns)
 
-    def _file_row(self, label: str, filt: str) -> QWidget:
-        w = QWidget()
-        h = QHBoxLayout(w)
-        h.setContentsMargins(0, 0, 0, 0)
-        h.setSpacing(8)
-        edit = QLineEdit()
-        edit.setReadOnly(True)
-        edit.setPlaceholderText("необязательно")
-        btn = QPushButton("…")
-        btn.setProperty("class", "ghost")
-        btn.setFixedWidth(44)
-        def pick():
-            path, _ = QFileDialog.getOpenFileName(self, label, "", filt)
-            if path:
-                edit.setText(path)
-        btn.clicked.connect(pick)
-        h.addWidget(edit, 1)
-        h.addWidget(btn)
-        w._edit = edit
-        return w
-
     def _accept(self) -> None:
         if not self.login.text().strip() or not self.password.text():
-            QMessageBox.warning(self, "Диалог", "Нужны логин и пароль.")
+            QMessageBox.warning(self, "TikTok", "Нужны логин и пароль.")
             return
         self.accept()
 
     def data(self) -> dict:
-        return {
-            "login": self.login.text().strip(),
-            "password": self.password.text(),
-            "meta": {
-                "name": self.name.text().strip(),
-                "description": self.description.text().strip(),
-                "topic": self.topic.currentText(),
-                "avatar_path": self.avatar_row._edit.text(),
-                "banner_path": self.banner_row._edit.text(),
-            },
-        }
+        return {"login": self.login.text().strip(),
+                "password": self.password.text(), "meta": {}}
+
 
 class _AddWorker(QThread):
     done = pyqtSignal(object)
@@ -116,11 +74,13 @@ class _AddWorker(QThread):
         import asyncio
         try:
             fut = asyncio.run_coroutine_threadsafe(
-                self.adder.add_account(self.login, self.password, self.meta),
+                self.adder.add_account(
+                    self.login, self.password, self.meta),
                 self.loop)
             self.done.emit(fut.result())
         except Exception as e:
             self.fail.emit(str(e))
+
 
 class TikTokPage(QWidget):
     account_added = pyqtSignal(dict)
@@ -144,7 +104,6 @@ class TikTokPage(QWidget):
         self.counter.setProperty("class", "sub")
         head.addWidget(self.counter)
         head.addStretch(1)
-
         self.btn_add = QPushButton("Добавить аккаунт")
         self.btn_add.setProperty("class", "primary")
         self.btn_add.setCursor(Qt.CursorShape.PointingHandCursor)
@@ -153,9 +112,8 @@ class TikTokPage(QWidget):
         outer.addLayout(head)
 
         hint = QLabel(
-            "Первые 24 часа после входа — только живой прогрев. После — "
-            "активность 20 ч/сутки: сон 23:00–03:00 МСК, блоки 6+6+6, "
-            "сессии ~час с отдыхом 10–20 мин. Публикация 4–5 видео в день.")
+            "24 ч прогрев. Потом активность 20 ч/сутки: сон 23:00–03:00 "
+            "МСК, блоки 6+6+6, сессии ~час. Публикация 4–5 видео/день.")
         hint.setProperty("class", "sub")
         hint.setWordWrap(True)
         outer.addWidget(hint)
@@ -163,7 +121,6 @@ class TikTokPage(QWidget):
         self.list = QListWidget()
         self.list.setSpacing(6)
         outer.addWidget(self.list, 1)
-
         self._refresh()
 
     def _refresh(self) -> None:
@@ -174,12 +131,12 @@ class TikTokPage(QWidget):
             lay = QVBoxLayout(card)
             lay.setContentsMargins(16, 10, 16, 10)
             lay.setSpacing(3)
-            top = QLabel(f"{acc.get('name') or acc['id']}  ·  "
-                         f"{acc.get('topic', '')}")
+            top = QLabel(acc.get("name") or acc["id"])
             top.setStyleSheet("font-size: 15px; font-weight: 700;")
             lay.addWidget(top)
-            sub = QLabel(f"{acc['login']}  ·  "
-                         f"{'прогрет' if acc.get('warmed') else 'прогрев'}")
+            sub = QLabel(
+                f"{acc['login']} · "
+                f"{'прогрет' if acc.get('warmed') else 'прогрев'}")
             sub.setProperty("class", "sub")
             lay.addWidget(sub)
 
@@ -207,16 +164,12 @@ class TikTokPage(QWidget):
         if dlg.exec() != QDialog.DialogCode.Accepted:
             return
         d = dlg.data()
-        if self.adder is None:
-            QMessageBox.warning(self, "TikTok",
-                                "Аддер не подключён (нужен UI-рантайм).")
+        if self.adder is None or self._loop is None:
+            QMessageBox.warning(self, "TikTok", "Аддер не подключён.")
             return
-        if self._loop is None:
-            QMessageBox.warning(self, "TikTok",
-                                "Loop не передан — добавление недоступно.")
-            return
-        self._worker = _AddWorker(self.adder, d["login"], d["password"],
-                                  d["meta"], self._loop)
+        self._worker = _AddWorker(
+            self.adder, d["login"], d["password"], d["meta"],
+            self._loop)
         self._worker.done.connect(
             lambda a: (self.account_added.emit(a), self._refresh()))
         self._worker.fail.connect(
