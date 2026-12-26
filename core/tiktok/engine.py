@@ -1,0 +1,348 @@
+from __future__ import annotations
+import asyncio, random, time, json, re
+from pathlib import Path
+from typing import Optional
+from core.logger import get_logger
+from core.browser import BotBrowser
+from core.stealth import (gauss_pause, human_click, human_move,
+                          human_scroll, human_type, human_delay)
+from core.tiktok import schedule as sched
+
+log = get_logger("vortex.tiktok")
+
+class TikTokBot:
+    def __init__(self, account_id: str, cfg: dict, browser: BotBrowser,
+                 state_dir: Path):
+        self.account_id = account_id
+        self.cfg = cfg
+        self.browser = browser
+        self.state_dir = state_dir
+        self.state_file = state_dir / f"tiktok_{account_id}.json"
+        self.state = self._load_state()
+        self._stop = False
+        self._gen = None          # VideoGenerator, инжектится снаружи
+
+    # ---------- state ----------
+
+    def _load_state(self) -> dict:
+        if self.state_file.exists():
+            try:
+                return json.loads(self.state_file.read_text("utf-8"))
+            except Exception:
+                pass
+        return {
+            "entered_at": time.time(),
+            "warmed": False,
+            "posted_today": 0,
+            "posted_date": "",
+            "trends": [],
+            "lessons": [],
+            "last_pub_ts": 0,
+        }
+
+    def _save_state(self) -> None:
+        self.state_dir.mkdir(parents=True, exist_ok=True)
+        tmp = self.state_file.with_suffix(".tmp")
+        tmp.write_text(json.dumps(self.state, ensure_ascii=False, indent=2),
+                       "utf-8")
+        tmp.replace(self.state_file)
+
+    # ---------- lifecycle ----------
+
+    def stop(self) -> None:
+        self._stop = True
+
+    async def run(self) -> None:
+        await self.browser.start()
+        log.info("[%s] tiktok bot up", self.account_id)
+        while not self._stop:
+            try:
+                await self._tick()
+            except Exception as e:
+                log.error("[%s] tick error: %s", self.account_id, e)
+                self.state["lessons"].append(
+                    {"ts": time.time(), "err": str(e)})
+                self._save_state()
+                await asyncio.sleep(random.uniform(5, 20))
+        await self.browser.close()
+
+    # ---------- main tick ----------
+
+    async def _tick(self) -> None:
+        if sched.in_sleep_window():
+            await self._sleep(seconds=300)
+            return
+
+        # первые 24 ч — только прогрев
+        if not self.state["warmed"]:
+            if time.time() - self.state["entered_at"] < 24 * 3600:
+                await self._warmup_step()
+                return
+            self.state["warmed"] = True
+            self._save_state()
+
+        mode, block = sched.current_block()
+        if mode == "rest" or mode == "sleep":
+            await self._sleep(seconds=300)
+            return
+
+        if mode == "mixed":
+            mode = sched.mixed_submode()
+
+        active_min, rest_min = sched.session_plan()
+        await self._activity_session(mode, active_min)
+        await self._sleep(seconds=rest_min * 60)
+
+    async def _sleep(self, seconds: float) -> None:
+        end = time.time() + seconds
+        while time.time() < end and not self._stop:
+            await asyncio.sleep(min(5, end - time.time()))
+
+    # ---------- warmup 24h ----------
+
+    async def _warmup_step(self) -> None:
+        """Живой человек: лайки, комменты, подписки, просмотры, паузы."""
+        page = self.browser.page
+        topic = random.choice(self.cfg["topics"])
+        await self._open_search(topic)
+        for _ in range(random.randint(3, 7)):
+            await self._watch_video(random.uniform(4, 18))
+            action = random.choices(
+                ["like", "comment", "follow", "scroll"],
+                weights=[0.35, 0.12, 0.08, 0.45])[0]
+            if action == "like":
+                await self._like_current()
+            elif action == "comment":
+                await self._comment_current(topic)
+            elif action == "follow":
+                await self._follow_current()
+            else:
+                await human_scroll(page, prob=0.9)
+            await asyncio.sleep(gauss_pause(1500, 9000, 0.5))
+
+    # ---------- activity session ----------
+
+    async def _activity_session(self, mode: str, active_min: int) -> None:
+        end = time.time() + active_min * 60
+        while time.time() < end and not self._stop:
+            if mode == "search":
+                topic = random.choice(self.cfg["topics"])
+                await self._search_round(topic)
+            elif mode == "recs":
+                await self._recs_round()
+            elif mode == "analyze":
+                await self._analyze_trends()
+            else:
+                await self._recs_round()
+
+    async def _search_round(self, topic: str) -> None:
+        page = self.browser.page
+        await self._open_search(topic)
+        for _ in range(random.randint(4, 9)):
+            await self._watch_video(random.uniform(3, 15))
+            if random.random() < 0.45:
+                await self._like_current()
+            await human_scroll(page, prob=0.7)
+            await asyncio.sleep(gauss_pause(1200, 8000, 0.5))
+
+    async def _recs_round(self) -> None:
+        page = self.browser.page
+        if "tiktok.com" not in (page.url or ""):
+            await self._goto_feed()
+        for _ in range(random.randint(6, 14)):
+            await self._watch_video(random.uniform(3, 16))
+            if random.random() < 0.35:
+                await self._like_current()
+            if random.random() < 0.06:
+                await self._comment_current(random.choice(self.cfg["topics"]))
+            await human_scroll(page, prob=0.85)
+            await asyncio.sleep(gauss_pause(1000, 7000, 0.5))
+            # проверка публикации
+            await self._maybe_publish()
+
+    # ---------- trends ----------
+
+    async def _analyze_trends(self) -> None:
+        page = self.browser.page
+        topic = random.choice(self.cfg["topics"])
+        await self._open_search(topic)
+        collected = []
+        for _ in range(random.randint(5, 10)):
+            meta = await self._read_video_meta()
+            if meta:
+                collected.append(meta)
+            await human_scroll(page, prob=0.9)
+            await asyncio.sleep(gauss_pause(900, 4000, 0.5))
+        for m in collected:
+            if m not in self.state["trends"]:
+                self.state["trends"].append(m)
+        self.state["trends"] = self.state["trends"][-200:]
+        self._save_state()
+        log.info("[%s] trends analyzed: %d", self.account_id, len(collected))
+
+    async def _read_video_meta(self) -> Optional[dict]:
+        try:
+            page = self.browser.page
+            info = await page.evaluate("""() => {
+                const v = document.querySelector('video');
+                if (!v) return null;
+                const t = document.querySelector('h3, [data-e2e="video-desc"]');
+                return {
+                    duration: v.duration || 0,
+                    src: (v.currentSrc || '').slice(0, 80),
+                    title: t ? t.innerText.slice(0, 120) : ''
+                };
+            }""")
+            return info or None
+        except Exception:
+            return None
+
+    # ---------- publish ----------
+
+    async def _maybe_publish(self) -> None:
+        today = sched.now_msk().strftime("%Y-%m-%d")
+        if self.state["posted_date"] != today:
+            self.state["posted_date"] = today
+            self.state["posted_today"] = 0
+            self._save_state()
+        if not sched.should_publish_now(self.state["posted_today"], self.cfg):
+            return
+        if self._gen is None:
+            log.warning("[%s] no generator attached", self.account_id)
+            return
+        topic = random.choice(self.cfg["topics"])
+        video_path = await self._gen.generate(
+            account_id=self.account_id, topic=topic,
+            trends=self.state["trends"])
+        if not video_path:
+            return
+        ok = await self._upload_video(video_path, topic)
+        if ok:
+            self.state["posted_today"] += 1
+            self.state["last_pub_ts"] = time.time()
+            self._save_state()
+            log.info("[%s] published (%d today)",
+                     self.account_id, self.state["posted_today"])
+
+    async def _upload_video(self, video_path: Path, topic: str) -> bool:
+        page = self.browser.page
+        try:
+            await page.goto("https://www.tiktok.com/tiktokstudio/upload",
+                            wait_until="domcontentloaded", timeout=45000)
+            await asyncio.sleep(random.uniform(2.5, 5.0))
+            file_input = await page.wait_for_selector(
+                'input[type="file"]', timeout=15000)
+            await file_input.set_input_files(str(video_path))
+            await asyncio.sleep(random.uniform(4, 8))
+            desc = await page.query_selector('[data-e2e="caption-input"]')
+            if desc:
+                await desc.click()
+                await human_type(page, self._make_caption(topic))
+            await asyncio.sleep(random.uniform(1.5, 3.5))
+            btn = await page.query_selector('[data-e2e="post-button"]')
+            if not btn:
+                btn = await page.query_selector('button:has-text("Post")')
+            if btn:
+                box = await btn.bounding_box()
+                if box:
+                    await human_click(page, box["x"] + box["width"] / 2,
+                                      box["y"] + box["height"] / 2)
+                else:
+                    await btn.click()
+            await asyncio.sleep(random.uniform(5, 10))
+            return True
+        except Exception as e:
+            log.error("[%s] upload failed: %s", self.account_id, e)
+            return False
+
+    def _make_caption(self, topic: str) -> str:
+        hooks = ["POV:", "wait for it", "это работает", "попробуй",
+                 "секрет", "как это делают"]
+        h = random.choice(hooks)
+        tags = " ".join(f"#{t}" for t in random.sample(
+            self.cfg["topics"], k=min(3, len(self.cfg["topics"]))))
+        return f"{h} {topic} {tags}"
+
+    # ---------- helpers ----------
+
+    async def _open_search(self, topic: str) -> None:
+        page = self.browser.page
+        try:
+            await page.goto("https://www.tiktok.com",
+                            wait_until="domcontentloaded", timeout=45000)
+            await asyncio.sleep(random.uniform(1.5, 3.5))
+            inp = await page.wait_for_selector(
+                'input[type="search"], input[name="q"]', timeout=10000)
+            await inp.click()
+            await human_type(page, topic)
+            await asyncio.sleep(human_delay(0.3, 0.2))
+            await page.keyboard.press("Enter")
+            await asyncio.sleep(random.uniform(2.5, 5.5))
+        except Exception as e:
+            log.warning("[%s] search failed: %s", self.account_id, e)
+
+    async def _goto_feed(self) -> None:
+        page = self.browser.page
+        try:
+            await page.goto("https://www.tiktok.com/foryou",
+                            wait_until="domcontentloaded", timeout=45000)
+            await asyncio.sleep(random.uniform(2, 4))
+        except Exception as e:
+            log.warning("[%s] feed failed: %s", self.account_id, e)
+
+    async def _watch_video(self, seconds: float) -> None:
+        end = time.time() + seconds
+        while time.time() < end and not self._stop:
+            await human_move(self.browser.page,
+                             random.randint(200, 800),
+                             random.randint(200, 600))
+            await asyncio.sleep(random.uniform(0.3, 1.2))
+
+    async def _like_current(self) -> None:
+        page = self.browser.page
+        try:
+            btn = await page.query_selector(
+                '[data-e2e="like-icon"], button[aria-label*="like" i]')
+            if btn:
+                box = await btn.bounding_box()
+                if box:
+                    await human_click(page, box["x"] + box["width"] / 2,
+                                      box["y"] + box["height"] / 2)
+        except Exception:
+            pass
+
+    async def _comment_current(self, topic: str) -> None:
+        page = self.browser.page
+        texts = [f"это топ", f"сохранил", f"работает", f"надо попробовать",
+                 f"огонь", f"база"]
+        try:
+            btn = await page.query_selector(
+                '[data-e2e="comment-icon"], button[aria-label*="comment" i]')
+            if btn:
+                box = await btn.bounding_box()
+                if box:
+                    await human_click(page, box["x"] + box["width"] / 2,
+                                      box["y"] + box["height"] / 2)
+                    await asyncio.sleep(random.uniform(1.5, 3))
+                    inp = await page.query_selector(
+                        '[data-e2e="comment-input"], div[contenteditable="true"]')
+                    if inp:
+                        await inp.click()
+                        await human_type(page, random.choice(texts))
+                        await page.keyboard.press("Enter")
+                        await asyncio.sleep(random.uniform(1.0, 2.5))
+        except Exception:
+            pass
+
+    async def _follow_current(self) -> None:
+        page = self.browser.page
+        try:
+            btn = await page.query_selector(
+                'button:has-text("Follow"), button:has-text("Подписаться")')
+            if btn:
+                box = await btn.bounding_box()
+                if box:
+                    await human_click(page, box["x"] + box["width"] / 2,
+                                      box["y"] + box["height"] / 2)
+        except Exception:
+            pass
