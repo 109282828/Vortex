@@ -6,6 +6,7 @@ from core.logger import get_logger
 
 log = get_logger("vortex.trading.account")
 
+
 class TradingAccountStore:
     def __init__(self, data_dir: Path):
         self.file = data_dir / "trading_accounts.json"
@@ -30,13 +31,12 @@ class TradingAccountStore:
     def count(self) -> int:
         return len(self.accounts)
 
-    def add(self, email: str, password: str = "", demo: bool = True) -> dict:
+    def add(self, email: str, demo: bool = True) -> dict:
         if len(self.accounts) >= 20:
             raise RuntimeError("limit 20 trading accounts")
         acc = {
             "id": f"tr_{int(time.time())}_{random.randint(1000, 9999)}",
             "email": email,
-            "password": password,
             "demo": demo,
             "added_at": time.time(),
             "last_balance": 0.0,
