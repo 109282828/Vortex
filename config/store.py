@@ -4,7 +4,7 @@ from pathlib import Path
 from cryptography.fernet import Fernet
 
 APP = "VortexBots"
-SECRET_FIELDS = ("password", "token", "cookies")
+SECRET_FIELDS = ("password", "token", "cookies", "api_key")
 
 def app_dir() -> Path:
     base = os.environ.get("APPDATA") or str(Path.home())
@@ -37,16 +37,18 @@ def _decrypt_str(s: str) -> str:
 
 def _walk_mask(obj):
     if isinstance(obj, dict):
-        return {k: (_encrypt_str(v) if k in SECRET_FIELDS and isinstance(v, str)
-                    else _walk_mask(v)) for k, v in obj.items()}
+        return {k: (_encrypt_str(v) if k in SECRET_FIELDS and
+                    isinstance(v, str) and v else v)
+                for k, v in obj.items()}
     if isinstance(obj, list):
         return [_walk_mask(x) for x in obj]
     return obj
 
 def _walk_unmask(obj):
     if isinstance(obj, dict):
-        return {k: (_decrypt_str(v) if k in SECRET_FIELDS and isinstance(v, str)
-                    else _walk_unmask(v)) for k, v in obj.items()}
+        return {k: (_decrypt_str(v) if k in SECRET_FIELDS and
+                    isinstance(v, str) and v else v)
+                for k, v in obj.items()}
     if isinstance(obj, list):
         return [_walk_unmask(x) for x in obj]
     return obj
