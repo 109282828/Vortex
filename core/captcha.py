@@ -3,7 +3,6 @@ import asyncio, json, random, time
 from pathlib import Path
 from typing import Optional, Callable, Awaitable
 from core.logger import get_logger
-from core.recovery import heal
 from core.stealth import human_click, human_move, human_type, \
     gauss_pause, human_delay
 
@@ -51,8 +50,6 @@ class CaptchaDetector:
 
 
 class CaptchaMemory:
-    """Локальная память: какая стратегия для какого типа капчи
-    чаще выигрывает. Учится сама, без внешних API."""
     def __init__(self, state_dir: Path):
         self.file = state_dir / "captcha_memory.json"
         self.state_dir = state_dir
@@ -69,15 +66,16 @@ class CaptchaMemory:
     def _save(self) -> None:
         self.state_dir.mkdir(parents=True, exist_ok=True)
         tmp = self.file.with_suffix(".tmp")
-        tmp.write_text(json.dumps(self.data, ensure_ascii=False, indent=2),
-                       "utf-8")
+        tmp.write_text(json.dumps(self.data, ensure_ascii=False,
+                                  indent=2), "utf-8")
         tmp.replace(self.file)
 
     def best_strategy(self, kind: str) -> Optional[str]:
         stats = self.data["by_type"].get(kind, {})
         if not stats:
             return None
-        ranked = sorted(stats.items(), key=lambda kv: kv[1]["score"],
+        ranked = sorted(stats.items(),
+                        key=lambda kv: kv[1]["score"],
                         reverse=True)
         return ranked[0][0] if ranked else None
 
@@ -92,10 +90,12 @@ class CaptchaMemory:
             s["losses"] += 1
         total = s["wins"] + s["losses"]
         s["score"] = round(s["wins"] / total, 3) if total else 0.0
-        s["avg_s"] = round((s["avg_s"] * (total - 1) + duration) / total, 2)
+        s["avg_s"] = round(
+            (s["avg_s"] * (total - 1) + duration) / total, 2)
         self.data["history"].append({
-            "ts": time.time(), "kind": kind, "strategy": strategy,
-            "ok": success, "s": round(duration, 2)})
+            "ts": time.time(), "kind": kind,
+            "strategy": strategy, "ok": success,
+            "s": round(duration, 2)})
         self.data["history"] = self.data["history"][-500:]
         self._save()
         log.info("captcha memory: %s/%s score=%.2f",
@@ -104,21 +104,23 @@ class CaptchaMemory:
 
 class CaptchaSolver:
     def __init__(self, browser, state_dir: Path,
-                 ask_code: Optional[Callable[[str], Awaitable[str]]] = None):
+                 ask_code: Optional[
+                     Callable[[str], Awaitable[str]]] = None):
         self.browser = browser
         self.page = browser.page
         self.memory = CaptchaMemory(state_dir)
         self.detector = CaptchaDetector()
         self.ask_code = ask_code
-        self._where = "captcha"
         self._last_strategy = "?"
 
     async def ensure_clear(self, max_rounds: int = 4) -> bool:
         for rnd in range(max_rounds):
             kind = await self.detector.detect(self.page)
-            if not kind and not await self.detector.has_blocker(self.page):
+            if not kind and not await self.detector.has_blocker(
+                    self.page):
                 return True
-            log.info("captcha detected: %s (round %d)", kind, rnd + 1)
+            log.info("captcha detected: %s (round %d)",
+                     kind, rnd + 1)
             t0 = time.time()
             ok = await self._solve(kind or "checkbox")
             dur = time.time() - t0
@@ -131,7 +133,8 @@ class CaptchaSolver:
             else:
                 self.memory.record(kind or "checkbox",
                                    self._last_strategy, False, dur)
-                await asyncio.sleep(gauss_pause(2000, 6000, 0.4))
+                await asyncio.sleep(
+                    gauss_pause(2000, 6000, 0.4))
         return not await self.detector.has_blocker(self.page)
 
     async def _solve(self, kind: str) -> bool:
@@ -155,8 +158,10 @@ class CaptchaSolver:
                 else:
                     ok = False
                 if ok:
-                    await asyncio.sleep(random.uniform(0.6, 1.4))
-                    if not await self.detector.has_blocker(self.page):
+                    await asyncio.sleep(
+                        random.uniform(0.6, 1.4))
+                    if not await self.detector.has_blocker(
+                            self.page):
                         return True
             except Exception as e:
                 log.warning("captcha %s failed: %s", strat, e)
@@ -171,6 +176,8 @@ class CaptchaSolver:
             "text": ["text_code", "ask_user"],
             "image_grid": ["image_grid", "wait_auto"],
         }.get(kind, ["wait_auto"]).copy()
+        if kind == "text" and "wait_auto" not in base:
+            base.append("wait_auto")
         if best and best in base:
             base.remove(best)
             base.insert(0, best)
@@ -181,14 +188,16 @@ class CaptchaSolver:
     async def _solve_checkbox(self) -> bool:
         for f in self.page.frames:
             u = (f.url or "").lower()
-            if "recaptcha" in u or "hcaptcha" in u or "turnstile" in u:
+            if "recaptcha" in u or "hcaptcha" in u or \
+                    "turnstile" in u:
                 try:
                     box = await f.query_selector(
                         'div[role="checkbox"], #recaptcha-anchor, '
                         '.checkbox, input[type="checkbox"]')
                     if box:
                         await box.click()
-                        await asyncio.sleep(random.uniform(1.5, 3.0))
+                        await asyncio.sleep(
+                            random.uniform(1.5, 3.0))
                         return True
                 except Exception:
                     continue
@@ -215,7 +224,8 @@ class CaptchaSolver:
         handle = None
         for sel in ['[class*="slider" i] [class*="handle" i]',
                     '[class*="captcha" i] [class*="slider" i]',
-                    '.slider-handle', '[data-testid*="slider" i]',
+                    '.slider-handle',
+                    '[data-testid*="slider" i]',
                     'div[role="slider"]']:
             handle = await self.page.query_selector(sel)
             if handle and await handle.is_visible():
@@ -224,14 +234,19 @@ class CaptchaSolver:
         if not handle:
             return False
         box = await handle.bounding_box()
-        track = await self.page.query_selector('[class*="track" i]')
+        track = await self.page.query_selector(
+            '[class*="captcha" i] [class*="track" i], '
+            '[class*="slider" i] [class*="track" i]')
+        if not track:
+            track = await self.page.query_selector(
+                '[class*="track" i]')
         tbox = await track.bounding_box() if track else None
         if not box:
             return False
         start = (box["x"] + box["width"] / 2,
                  box["y"] + box["height"] / 2)
-        target_x = (tbox["x"] + tbox["width"] - 10) if tbox else \
-            (start[0] + random.randint(220, 360))
+        target_x = (tbox["x"] + tbox["width"] - 10) if tbox \
+            else (start[0] + random.randint(220, 360))
         await human_move(self.page, int(start[0]), int(start[1]))
         await asyncio.sleep(random.uniform(0.1, 0.3))
         await self.page.mouse.down()
@@ -250,9 +265,10 @@ class CaptchaSolver:
 
     async def _solve_text(self) -> bool:
         el = None
-        for sel in ['input[placeholder*="код" i]',
+        for sel in ['input[placeholder*="captcha" i]',
                     'input[name*="captcha" i]',
-                    'input[id*="captcha" i]', 'input[type="text"]']:
+                    'input[id*="captcha" i]',
+                    'input[placeholder*="код" i]']:
             el = await self.page.query_selector(sel)
             if el and await el.is_visible():
                 break
@@ -260,7 +276,8 @@ class CaptchaSolver:
         if not el:
             return False
         if self.ask_code:
-            code = await self.ask_code("Капча: введи текст с картинки")
+            code = await self.ask_code(
+                "Капча: введи текст с картинки")
             if code and code.strip():
                 await el.click()
                 await human_type(self.page, code.strip())
@@ -272,7 +289,8 @@ class CaptchaSolver:
 
     async def _solve_grid(self) -> bool:
         container = None
-        for sel in ['[class*="captcha" i]', '[class*="grid" i]',
+        for sel in ['[class*="captcha" i]',
+                    '[class*="grid" i]',
                     '[data-testid*="captcha" i]']:
             container = await self.page.query_selector(sel)
             if container and await container.is_visible():
@@ -284,17 +302,19 @@ class CaptchaSolver:
             'div[role="button"], img, [class*="cell" i]')
         if not cells:
             return False
-        picks = random.sample(cells,
-                              k=min(len(cells), random.randint(1, 3)))
+        picks = random.sample(
+            cells, k=min(len(cells), random.randint(1, 3)))
         for c in picks:
             box = await c.bounding_box()
             if box:
-                await human_click(self.page,
-                                  box["x"] + box["width"] / 2,
-                                  box["y"] + box["height"] / 2)
+                await human_click(
+                    self.page,
+                    box["x"] + box["width"] / 2,
+                    box["y"] + box["height"] / 2)
                 await asyncio.sleep(random.uniform(0.3, 0.9))
         for sel in ['button:has-text("Проверить")',
-                    'button:has-text("Verify")', 'button[type="submit"]']:
+                    'button:has-text("Verify")',
+                    'button[type="submit"]']:
             btn = await self.page.query_selector(sel)
             if btn and await btn.is_visible():
                 await btn.click()
@@ -304,7 +324,8 @@ class CaptchaSolver:
 
     async def _wait_auto(self) -> bool:
         for _ in range(6):
-            await human_move(self.page, random.randint(200, 700),
+            await human_move(self.page,
+                             random.randint(200, 700),
                              random.randint(150, 500))
             await asyncio.sleep(random.uniform(0.8, 1.6))
             if not await self.detector.has_blocker(self.page):
@@ -312,7 +333,6 @@ class CaptchaSolver:
         return False
 
     async def _solve_ask(self) -> bool:
-        """Ручной ввод через окно в UI (без API, без ключей)."""
         if not self.ask_code:
             return False
         try:
@@ -320,8 +340,11 @@ class CaptchaSolver:
                 "Капча: введи решение (текст/код) вручную")
             if not code or not code.strip():
                 return False
-            for sel in ['input[type="text"]', 'input:not([type])',
-                        'textarea', 'input[placeholder*="код" i]']:
+            for sel in ['input[placeholder*="captcha" i]',
+                        'input[name*="captcha" i]',
+                        'textarea',
+                        'input[type="text"]',
+                        'input:not([type])']:
                 el = await self.page.query_selector(sel)
                 if el and await el.is_visible():
                     await el.click()
