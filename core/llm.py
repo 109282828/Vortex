@@ -1,5 +1,5 @@
 from __future__ import annotations
-import json, os, re, subprocess, sys, time, requests
+import json, shutil, subprocess, time, requests
 from typing import Optional
 from core.logger import get_logger
 
@@ -16,7 +16,8 @@ OLLAMA_URL = "http://localhost:11434"
 class LLM:
     def __init__(self, cfg: Optional[dict] = None):
         cfg = cfg or {}
-        self.ollama_url = (cfg.get("ollama_url") or OLLAMA_URL).rstrip("/")
+        self.ollama_url = (cfg.get("ollama_url")
+                           or OLLAMA_URL).rstrip("/")
         self.model = cfg.get("model") or ""
         self.provider = None
         self._last_check = 0
@@ -30,19 +31,26 @@ class LLM:
         try:
             r = requests.get(self.ollama_url + "/api/tags", timeout=2)
             if r.status_code == 200:
-                models = [m.get("name") for m in (r.json().get("models") or [])]
+                models = [m.get("name")
+                          for m in (r.json().get("models") or [])
+                          if m.get("name")]
                 if models:
                     if self.model and self.model in models:
-                        self.provider = ("ollama", self.ollama_url, self.model)
-                        log.info("[LLM] provider: ollama · %s", self.model)
+                        self.provider = ("ollama", self.ollama_url,
+                                         self.model)
+                        log.info("[LLM] provider: ollama · %s",
+                                 self.model)
                         return True
-                    for want in ("llama3.1", "llama3", "mistral", "qwen2.5", "phi3"):
+                    for want in ("llama3.1", "llama3", "mistral",
+                                 "qwen2.5", "phi3"):
                         for m in models:
                             if m.startswith(want):
-                                self.provider = ("ollama", self.ollama_url, m)
+                                self.provider = ("ollama",
+                                                 self.ollama_url, m)
                                 log.info("[LLM] provider: ollama · %s", m)
                                 return True
-                    self.provider = ("ollama", self.ollama_url, models[0])
+                    self.provider = ("ollama", self.ollama_url,
+                                     models[0])
                     log.info("[LLM] provider: ollama · %s", models[0])
                     return True
         except Exception:
@@ -58,19 +66,27 @@ class LLM:
     def ensure_installed(self) -> bool:
         if self._detect(force=True):
             return True
-        log.info("[LLM] Ollama не найдена — ставлю через winget…")
-        try:
-            subprocess.run(
-                ["winget", "install", "-e", "--id", "Ollama.Ollama",
-                 "--accept-package-agreements",
-                 "--accept-source-agreements"],
-                capture_output=True, text=True, timeout=600)
-        except Exception as e:
-            log.warning("[LLM] winget install failed: %s", e)
+        if self._detect(force=True):
+            return True
+        if shutil.which("winget"):
+            log.info("[LLM] Ollama не найдена — ставлю через winget…")
+            try:
+                subprocess.run(
+                    ["winget", "install", "-e", "--id",
+                     "Ollama.Ollama",
+                     "--accept-package-agreements",
+                     "--accept-source-agreements"],
+                    capture_output=True, text=True, timeout=600)
+            except Exception as e:
+                log.warning("[LLM] winget install failed: %s", e)
+        else:
+            log.warning("[LLM] winget not in PATH — установи Ollama "
+                        "вручную с ollama.com")
             return False
         for _ in range(30):
             try:
-                r = requests.get(self.ollama_url + "/api/tags", timeout=2)
+                r = requests.get(self.ollama_url + "/api/tags",
+                                 timeout=2)
                 if r.status_code == 200:
                     return self._detect(force=True)
             except Exception:
@@ -85,27 +101,37 @@ class LLM:
         try:
             r = requests.get(self.ollama_url + "/api/tags", timeout=2)
             if r.status_code == 200:
-                models = [m.get("name") for m in (r.json().get("models") or [])]
+                models = [m.get("name")
+                          for m in (r.json().get("models") or [])
+                          if m.get("name")]
         except Exception:
             pass
         if self.provider and self.provider[2] in models:
             return True
         target = "llama3.1"
+        if not shutil.which("ollama"):
+            log.warning("[LLM] ollama not in PATH — не могу скачать %s",
+                        target)
+            return False
         log.info("[LLM] скачиваю модель %s через ollama…", target)
         try:
             subprocess.Popen(
                 ["ollama", "run", target],
                 stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
-                creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
+                creationflags=getattr(subprocess,
+                                      "CREATE_NO_WINDOW", 0))
         except Exception as e:
             log.warning("[LLM] ollama run failed: %s", e)
             return False
         for _ in range(60):
             time.sleep(5)
             try:
-                r = requests.get(self.ollama_url + "/api/tags", timeout=2)
+                r = requests.get(self.ollama_url + "/api/tags",
+                                 timeout=2)
                 if r.status_code == 200:
-                    models = [m.get("name") for m in (r.json().get("models") or [])]
+                    models = [m.get("name")
+                              for m in (r.json().get("models") or [])
+                              if m.get("name")]
                     if any(m.startswith(target) for m in models):
                         return self._detect(force=True)
             except Exception:
@@ -129,7 +155,8 @@ class LLM:
                 log.warning("[LLM] ollama HTTP %s", r.status_code)
                 return None
             data = r.json()
-            return (data.get("message") or {}).get("content", "").strip()
+            return (data.get("message") or {}).get(
+                "content", "").strip()
         except Exception as e:
             log.warning("[LLM] ask failed: %s", e)
             return None
@@ -142,28 +169,33 @@ class LLM:
             e = text.rfind("}")
             if s == -1 or e == -1:
                 return None
-            return json.loads(text[s:e+1])
+            return json.loads(text[s:e + 1])
         except Exception:
             return None
 
-    def scenes(self, topic: str, duration: int = 15) -> Optional[list[dict]]:
+    def scenes(self, topic: str,
+               duration: int = 15) -> Optional[list[dict]]:
         prompt = (
-            f"Сгенерируй сценарий для TikTok-видео на тему: '{topic}'. "
-            f"Длительность ~{duration} секунд. "
-            f"Верни JSON: {{\"scenes\":[{{\"t\":0,\"text\":\"...\"}},{{\"t\":3,\"text\":\"...\"}},"
-            f"{{\"t\":7,\"text\":\"...\"}},{{\"t\":11,\"text\":\"...\"}}]}}. "
+            f"Сгенерируй сценарий для TikTok-видео на тему: "
+            f"'{topic}'. Длительность ~{duration} секунд. "
+            f"Верни JSON: {{\"scenes\":[{{\"t\":0,"
+            f"\"text\":\"...\"}},{{\"t\":3,\"text\":\"...\"}},"
+            f"{{\"t\":7,\"text\":\"...\"}},{{\"t\":11,"
+            f"\"text\":\"...\"}}]}}. "
             f"Тексты — 2–4 слова, цепляющие, на русском."
         )
         resp = self.ask(prompt)
         parsed = self._parse_json(resp or "")
-        if parsed and isinstance(parsed.get("scenes"), list) and parsed["scenes"]:
+        if parsed and isinstance(parsed.get("scenes"), list) \
+                and parsed["scenes"]:
             return parsed["scenes"]
         return None
 
     def hashtags(self, topic: str) -> Optional[list[str]]:
         prompt = (
-            f"Дай 5 релевантных хэштегов для TikTok на тему '{topic}', "
-            f"на русском, через пробел: #тег1 #тег2 #тег3 #тег4 #тег5"
+            f"Дай 5 релевантных хэштегов для TikTok на тему "
+            f"'{topic}', на русском, через пробел: "
+            f"#тег1 #тег2 #тег3 #тег4 #тег5"
         )
         resp = self.ask(prompt)
         if not resp:
