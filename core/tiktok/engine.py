@@ -1,5 +1,5 @@
 from __future__ import annotations
-import asyncio, random, time, json, re
+import asyncio, random, time, json
 from pathlib import Path
 from typing import Optional
 from core.logger import get_logger
@@ -33,6 +33,10 @@ class TikTokBot:
         self._where = f"tiktok:{account_id}"
         self._captcha: Optional[CaptchaSolver] = None
         self._ask_code = ask_code
+
+    def _topics(self) -> list[str]:
+        topics = self.cfg.get("topics") or []
+        return topics if topics else ["lifestyle"]
 
     def _load_state(self) -> dict:
         if self.state_file.exists():
@@ -159,7 +163,7 @@ class TikTokBot:
 
     async def _warmup_step(self) -> None:
         page = self.browser.page
-        topic = random.choice(self.cfg["topics"])
+        topic = random.choice(self._topics())
         await self._open_search(topic)
         for _ in range(random.randint(3, 7)):
             await self._guard_captcha()
@@ -181,7 +185,7 @@ class TikTokBot:
         end = time.time() + active_min * 60
         while time.time() < end and not self._stop:
             if mode == "search":
-                await self._search_round(random.choice(self.cfg["topics"]))
+                await self._search_round(random.choice(self._topics()))
             elif mode == "recs":
                 await self._recs_round()
             elif mode == "analyze":
@@ -210,14 +214,14 @@ class TikTokBot:
             if random.random() < 0.35:
                 await self._like_current()
             if random.random() < 0.06:
-                await self._comment_current(random.choice(self.cfg["topics"]))
+                await self._comment_current(random.choice(self._topics()))
             await human_scroll(page, prob=0.85)
             await asyncio.sleep(gauss_pause(1000, 7000, 0.5))
             await self._maybe_publish()
 
     async def _analyze_trends(self) -> None:
         page = self.browser.page
-        topic = random.choice(self.cfg["topics"])
+        topic = random.choice(self._topics())
         await self._open_search(topic)
         collected = []
         for _ in range(random.randint(5, 10)):
@@ -256,9 +260,10 @@ class TikTokBot:
         if not sched.should_publish_now(self.state["posted_today"], self.cfg):
             return
         if self._gen is None:
-            log.warning("[%s] no generator", self.account_id)
+            log.warning("[%s] no generator — skip publish", self.account_id)
+            self._save_state()
             return
-        topic = random.choice(self.cfg["topics"])
+        topic = random.choice(self._topics())
         video_path = await self._gen.generate(
             account_id=self.account_id, topic=topic,
             trends=self.state["trends"])
@@ -291,6 +296,8 @@ class TikTokBot:
             await self._guard_captcha()
             desc = await self.selectors.find(
                 page, "tiktok", "caption_input", timeout=4000)
+            if not desc:
+                desc = await page.query_selector('div[contenteditable="true"]')
             if desc:
                 await desc.click()
                 await human_type(page, self._make_caption(topic))
@@ -317,8 +324,9 @@ class TikTokBot:
         hooks = ["POV:", "wait for it", "это работает", "попробуй",
                  "секрет", "как это делают"]
         h = random.choice(hooks)
+        topics = self._topics()
         tags = " ".join(f"#{t}" for t in random.sample(
-            self.cfg["topics"], k=min(3, len(self.cfg["topics"]))))
+            topics, k=min(3, len(topics))))
         return f"{h} {topic} {tags}"
 
     async def _open_search(self, topic: str) -> None:
