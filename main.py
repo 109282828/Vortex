@@ -1,25 +1,24 @@
 from __future__ import annotations
-import os, sys, asyncio, threading, signal, time, random
+import os, sys, asyncio, threading, signal, time
 from pathlib import Path
 
 os.environ.setdefault("QT_ENABLE_HIGHDPI_SCALING", "1")
 os.environ.setdefault("QT_SCALE_FACTOR_ROUNDING_POLICY", "PassThrough")
 
-from PyQt6.QtCore import Qt, QTimer, QObject, pyqtSignal
+from PyQt6.QtCore import QTimer, QObject, pyqtSignal
 from PyQt6.QtGui import QIcon
 from PyQt6.QtWidgets import QApplication, QInputDialog
 
 from config import store as cfg_store
 from core.logger import get_logger, set_level
 from core.manager import BotManager, BotTask
-from core.recovery import heal
 from core.bootstrap import ensure_all, is_bootstrapped
 from ui.shell import Shell
 from ui.pages.main import MainPage
 from ui.pages.settings import SettingsPage
 from ui.pages.tiktok_page import TikTokPage
 from ui.pages.chart_page import ChartPage
-from ui.pages.screen_page import ScreenPage, bus as frame_bus
+from ui.pages.screen_page import ScreenPage
 from core.tiktok.session import TikTokAccountStore, TikTokAdder
 from core.trading.account import TradingAccountStore
 from core.tiktok.engine import TikTokBot
@@ -28,6 +27,7 @@ from core.trading.engine import TradingBot
 from core.browser import BotBrowser
 from core.browser_selector import pick_engine
 from core.browser_warmup import warm_all_threadsafe
+from core.selectors import SelectorRegistry
 
 log = get_logger("vortex.main")
 APP_DIR = cfg_store.app_dir()
@@ -64,6 +64,7 @@ class VortexApp:
 
         self.tt_store = TikTokAccountStore(DATA_DIR)
         self.tr_store = TradingAccountStore(DATA_DIR)
+        self.selectors = SelectorRegistry(DATA_DIR)
 
         self.generator = VideoGenerator(
             self.cfg["tiktok"], DATA_DIR / "videos")
@@ -105,8 +106,6 @@ class VortexApp:
 
         self.shell.show()
         log.info("vortex started, data=%s", DATA_DIR)
-
-        # --- bootstrap в фоне, UI не ждёт ---
         self._run_bootstrap_async()
 
     def _run_bootstrap_async(self) -> None:
@@ -117,14 +116,9 @@ class VortexApp:
         def worker():
             self.shell.set_status("first-run setup: deps, browsers, ffmpeg…")
             try:
-                state = ensure_all(self.cfg)
-                steps = state.get("steps", {})
-                ok = sum(1 for v in steps.values()
-                         if v is True or (isinstance(v, dict) and any(v.values())))
-                log.info("bootstrap result: %s", state)
+                ensure_all(self.cfg)
             except Exception as e:
                 log.error("bootstrap failed: %s", e)
-                state = {}
             self.shell.set_status("setup done · warming engines…")
             warm_all_threadsafe(self.loop)
 
@@ -134,10 +128,14 @@ class VortexApp:
         for bid in list(self.manager.list_bots()):
             self.manager.unregister(bid)
 
+        ask = make_ask_code(self.loop)
+        cap = self.cfg.get("captcha", {})
+
         for acc in self.tt_store.accounts:
             engine = pick_engine(f"tiktok:{acc['id']}")
             browser = BotBrowser(acc["id"], headless=False, engine=engine)
-            bot = TikTokBot(acc["id"], self.cfg["tiktok"], browser, DATA_DIR)
+            bot = TikTokBot(acc["id"], self.cfg["tiktok"], browser,
+                            DATA_DIR, ask_code=ask, captcha_cfg=cap)
             bot._gen = self.generator
             self.manager.register(BotTask(
                 f"tiktok:{acc['id']}", "tiktok",
@@ -149,8 +147,8 @@ class VortexApp:
             creds = {"email": acc["email"],
                      "password": acc.get("password", "")}
             bot = TradingBot(acc["id"], self.cfg["trading"], browser,
-                             DATA_DIR, creds,
-                             ask_code=make_ask_code(self.loop))
+                             DATA_DIR, creds, ask_code=ask,
+                             selectors=self.selectors, captcha_cfg=cap)
             self.manager.register(BotTask(
                 f"trading:{acc['id']}", "trading",
                 self._asyncio_runner(bot)))
