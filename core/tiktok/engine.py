@@ -7,6 +7,7 @@ from core.browser import BotBrowser
 from core.stealth import (gauss_pause, human_click, human_move,
                           human_scroll, human_type, human_delay)
 from core.tiktok import schedule as sched
+from ui.pages.screen_page import bus as frame_bus
 
 log = get_logger("vortex.tiktok")
 
@@ -20,9 +21,7 @@ class TikTokBot:
         self.state_file = state_dir / f"tiktok_{account_id}.json"
         self.state = self._load_state()
         self._stop = False
-        self._gen = None          # VideoGenerator, инжектится снаружи
-
-    # ---------- state ----------
+        self._gen = None
 
     def _load_state(self) -> dict:
         if self.state_file.exists():
@@ -47,48 +46,52 @@ class TikTokBot:
                        "utf-8")
         tmp.replace(self.state_file)
 
-    # ---------- lifecycle ----------
-
     def stop(self) -> None:
         self._stop = True
 
     async def run(self) -> None:
         await self.browser.start()
+        await self._attach_stream()
         log.info("[%s] tiktok bot up", self.account_id)
-        while not self._stop:
-            try:
-                await self._tick()
-            except Exception as e:
-                log.error("[%s] tick error: %s", self.account_id, e)
-                self.state["lessons"].append(
-                    {"ts": time.time(), "err": str(e)})
-                self._save_state()
-                await asyncio.sleep(random.uniform(5, 20))
-        await self.browser.close()
+        try:
+            while not self._stop:
+                try:
+                    await self._tick()
+                except Exception as e:
+                    log.error("[%s] tick error: %s", self.account_id, e)
+                    self.state["lessons"].append(
+                        {"ts": time.time(), "err": str(e)})
+                    self._save_state()
+                    await asyncio.sleep(random.uniform(5, 20))
+        finally:
+            await self.browser.close()
 
-    # ---------- main tick ----------
+    async def _attach_stream(self) -> None:
+        """Живой поток кадров в экранную сетку."""
+        async def on_frame(b64: str) -> None:
+            frame_bus.frame.emit(f"tiktok:{self.account_id}", b64)
+        try:
+            await self.browser.attach_screencast(on_frame)
+            log.info("[%s] screencast attached", self.account_id)
+        except Exception as e:
+            log.warning("[%s] screencast failed: %s", self.account_id, e)
 
     async def _tick(self) -> None:
         if sched.in_sleep_window():
             await self._sleep(seconds=300)
             return
-
-        # первые 24 ч — только прогрев
         if not self.state["warmed"]:
             if time.time() - self.state["entered_at"] < 24 * 3600:
                 await self._warmup_step()
                 return
             self.state["warmed"] = True
             self._save_state()
-
         mode, block = sched.current_block()
-        if mode == "rest" or mode == "sleep":
+        if mode in ("rest", "sleep"):
             await self._sleep(seconds=300)
             return
-
         if mode == "mixed":
             mode = sched.mixed_submode()
-
         active_min, rest_min = sched.session_plan()
         await self._activity_session(mode, active_min)
         await self._sleep(seconds=rest_min * 60)
@@ -98,10 +101,7 @@ class TikTokBot:
         while time.time() < end and not self._stop:
             await asyncio.sleep(min(5, end - time.time()))
 
-    # ---------- warmup 24h ----------
-
     async def _warmup_step(self) -> None:
-        """Живой человек: лайки, комменты, подписки, просмотры, паузы."""
         page = self.browser.page
         topic = random.choice(self.cfg["topics"])
         await self._open_search(topic)
@@ -120,14 +120,11 @@ class TikTokBot:
                 await human_scroll(page, prob=0.9)
             await asyncio.sleep(gauss_pause(1500, 9000, 0.5))
 
-    # ---------- activity session ----------
-
     async def _activity_session(self, mode: str, active_min: int) -> None:
         end = time.time() + active_min * 60
         while time.time() < end and not self._stop:
             if mode == "search":
-                topic = random.choice(self.cfg["topics"])
-                await self._search_round(topic)
+                await self._search_round(random.choice(self.cfg["topics"]))
             elif mode == "recs":
                 await self._recs_round()
             elif mode == "analyze":
@@ -157,10 +154,7 @@ class TikTokBot:
                 await self._comment_current(random.choice(self.cfg["topics"]))
             await human_scroll(page, prob=0.85)
             await asyncio.sleep(gauss_pause(1000, 7000, 0.5))
-            # проверка публикации
             await self._maybe_publish()
-
-    # ---------- trends ----------
 
     async def _analyze_trends(self) -> None:
         page = self.browser.page
@@ -183,7 +177,7 @@ class TikTokBot:
     async def _read_video_meta(self) -> Optional[dict]:
         try:
             page = self.browser.page
-            info = await page.evaluate("""() => {
+            return await page.evaluate("""() => {
                 const v = document.querySelector('video');
                 if (!v) return null;
                 const t = document.querySelector('h3, [data-e2e="video-desc"]');
@@ -192,12 +186,9 @@ class TikTokBot:
                     src: (v.currentSrc || '').slice(0, 80),
                     title: t ? t.innerText.slice(0, 120) : ''
                 };
-            }""")
-            return info or None
+            }""") or None
         except Exception:
             return None
-
-    # ---------- publish ----------
 
     async def _maybe_publish(self) -> None:
         today = sched.now_msk().strftime("%Y-%m-%d")
@@ -216,8 +207,7 @@ class TikTokBot:
             trends=self.state["trends"])
         if not video_path:
             return
-        ok = await self._upload_video(video_path, topic)
-        if ok:
+        if await self._upload_video(video_path, topic):
             self.state["posted_today"] += 1
             self.state["last_pub_ts"] = time.time()
             self._save_state()
@@ -262,8 +252,6 @@ class TikTokBot:
         tags = " ".join(f"#{t}" for t in random.sample(
             self.cfg["topics"], k=min(3, len(self.cfg["topics"]))))
         return f"{h} {topic} {tags}"
-
-    # ---------- helpers ----------
 
     async def _open_search(self, topic: str) -> None:
         page = self.browser.page
@@ -313,8 +301,8 @@ class TikTokBot:
 
     async def _comment_current(self, topic: str) -> None:
         page = self.browser.page
-        texts = [f"это топ", f"сохранил", f"работает", f"надо попробовать",
-                 f"огонь", f"база"]
+        texts = ["это топ", "сохранил", "работает", "надо попробовать",
+                 "огонь", "база"]
         try:
             btn = await page.query_selector(
                 '[data-e2e="comment-icon"], button[aria-label*="comment" i]')
