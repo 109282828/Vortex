@@ -7,16 +7,17 @@ from core.recovery import heal
 
 log = get_logger("vortex.sel_sync")
 
-# Где хранить кеш по домену
 CACHE_DIR_NAME = "selector_cache"
+
 
 class SelectorSync:
     """
     Авто-подбор селекторов под сайт:
-    1) Если в SelectorRegistry есть рабочие — используются.
-    2) Если нет — загружается локальный кеш по домену.
-    3) Если нет — снимается с живой страницы (DOMProbe) и кешируется.
-    4) Если совсем нет — эвристика в Registry (уже есть) + запись.
+    1) Если в registry есть рабочие — используются.
+    2) Если нет — локальный кеш по домену.
+    3) Если нет — probe с живой страницы (DOMProbe для trading,
+       эвристика registry для tiktok) и кеширование.
+    4) Если совсем нет — эвристика registry + запись.
     """
 
     def __init__(self, data_dir: Path, registry):
@@ -25,7 +26,7 @@ class SelectorSync:
         self.cache_dir = self.data_dir / CACHE_DIR_NAME
         self.cache_dir.mkdir(parents=True, exist_ok=True)
 
-    # ---------- кеш по домену ----------
+    # ---------- кеш ----------
 
     def _cache_file(self, domain_key: str) -> Path:
         safe = re.sub(r"[^a-z0-9_.-]+", "_", domain_key.lower())
@@ -49,8 +50,6 @@ class SelectorSync:
     # ---------- главный вход ----------
 
     async def ensure_domain(self, page, domain: str, keys: list[str]) -> None:
-        """Проверяет: есть ли в registry рабочие селекторы для keys.
-        Если нет — снимает с сайта (probe) и кеширует."""
         try:
             missing = []
             for key in keys:
@@ -68,17 +67,24 @@ class SelectorSync:
             if not missing:
                 return
 
-            log.info("[sel_sync] %s: missing %d keys → probe", domain, len(missing))
+            log.info("[sel_sync] %s: missing %d keys → probe",
+                     domain, len(missing))
+
+            # 1) кеш
             cache = self.load_cache(domain)
             for key in missing:
                 if key in cache and cache[key]:
                     self.registry.add(domain, key, cache[key])
                     log.info("[sel_sync] %s.%s ← cache", domain, key)
-            # после кеша — пробуем снять с живой страницы
+
+            # 2) живой probe (только для trading — там есть DOMProbe)
             still_missing = [k for k in missing
                              if not await self._key_ok(page, domain, k)]
             if still_missing:
-                await self._probe_live(page, domain, still_missing)
+                if domain == "trading":
+                    await self._probe_live(page, domain, still_missing)
+                else:
+                    await self._heuristic_live(page, domain, still_missing)
         except Exception as e:
             log.warning("[sel_sync] ensure_domain: %s", e)
             heal.learn("selector_sync", str(e), "skip")
@@ -94,7 +100,7 @@ class SelectorSync:
         return False
 
     async def _probe_live(self, page, domain: str, keys: list[str]) -> None:
-        """Снимает реальные селекторы прямо со страницы (эвристика + DOM)."""
+        """Только для trading: DOMProbe с PROBE_RULES."""
         try:
             from core.trading.probe import DOMProbe
             probe = DOMProbe(page, self.registry, domain=domain)
@@ -109,25 +115,47 @@ class SelectorSync:
                 cache = self.load_cache(domain)
                 cache.update(updated)
                 self.save_cache(domain, cache)
-                log.info("[sel_sync] %s: healed %d keys", domain, len(updated))
+                log.info("[sel_sync] %s: healed %d keys",
+                         domain, len(updated))
         except Exception as e:
             log.warning("[sel_sync] probe_live: %s", e)
 
-    # ---------- быстрый предзагрузчик из локального JSON ----------
+    async def _heuristic_live(self, page, domain: str,
+                              keys: list[str]) -> None:
+        """Для не-trading доменов: эвристика SelectorRegistry."""
+        updated = {}
+        for key in keys:
+            try:
+                guess = await self.registry._heuristic(page, domain, key)
+                if guess:
+                    updated[key] = guess
+                    self.registry.add(domain, key, guess)
+            except Exception as e:
+                log.warning("[sel_sync] heuristic %s.%s: %s",
+                            domain, key, e)
+        if updated:
+            cache = self.load_cache(domain)
+            cache.update(updated)
+            self.save_cache(domain, cache)
+            log.info("[sel_sync] %s: healed %d keys (heuristic)",
+                     domain, len(updated))
+
+    # ---------- предзагрузка ----------
 
     def preload(self, domain: str, keys: list[str], bundle: dict) -> int:
-        """Заливает пакет селекторов (dict key → selector) в registry."""
         count = 0
         for key in keys:
             sel = bundle.get(key)
             if sel:
+                before = self.registry.list_for(domain, key)
                 self.registry.add(domain, key, sel)
-                count += 1
+                after = self.registry.list_for(domain, key)
+                if after != before:
+                    count += 1
         return count
 
 
 def default_bundles() -> dict:
-    """Локальные пакеты «на всякий случай», если сайт недоступен."""
     return {
         "tiktok": {
             "search_input": 'input[type="search"]',
