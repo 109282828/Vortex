@@ -27,8 +27,10 @@ jobs:
           pyinstaller --noconfirm --onefile --windowed
           --name VortexBots --icon=VortexBots.ico
           --add-data "config/defaults.json;config"
-          --add-data "config;config"
+          --add-data "ui/web;ui/web"
           --collect-all PyQt6
+          --collect-all PyQt6.QtWebEngineWidgets
+          --collect-all PyQt6.QtWebEngineCore
           --collect-all tzdata
           --collect-all playwright
           --collect-all yt_dlp
@@ -44,6 +46,8 @@ jobs:
           --hidden-import zoneinfo
           --hidden-import json
           --hidden-import sqlite3
+          --hidden-import core.selfcheck
+          --hidden-import core.planner
           main.py
       - name: release
         uses: softprops/action-gh-release@v2
