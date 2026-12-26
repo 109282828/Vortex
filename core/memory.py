@@ -9,8 +9,6 @@ log = get_logger("vortex.memory")
 
 
 class Memory:
-    """Долгая память бота. Всё пишется в SQLite, переживает рестарт."""
-
     def __init__(self, path: Optional[Path] = None):
         self.path = path or (app_dir() / "data" / "memory.sqlite")
         self.path.parent.mkdir(parents=True, exist_ok=True)
@@ -18,6 +16,7 @@ class Memory:
         self._conn = sqlite3.connect(
             str(self.path), check_same_thread=False)
         self._conn.execute("PRAGMA journal_mode=WAL")
+        self._conn.execute("PRAGMA synchronous=NORMAL")
         self._init_schema()
 
     def _init_schema(self) -> None:
@@ -59,8 +58,6 @@ class Memory:
             """)
             self._conn.commit()
 
-    # ---------- events ----------
-
     def record_event(self, bot: str, kind: str,
                      action: str = "", outcome: str = "",
                      score: float = 0.0,
@@ -68,11 +65,12 @@ class Memory:
         try:
             with self._lock:
                 self._conn.execute(
-                    "INSERT INTO events(ts, bot, kind, action, outcome, "
-                    "score, meta) VALUES (?,?,?,?,?,?,?)",
+                    "INSERT INTO events(ts, bot, kind, action, "
+                    "outcome, score, meta) VALUES (?,?,?,?,?,?,?)",
                     (time.time(), bot, kind, action, outcome,
                      float(score),
-                     json.dumps(meta or {}, ensure_ascii=False)))
+                     json.dumps(meta or {},
+                                ensure_ascii=False)))
                 self._conn.commit()
         except Exception as e:
             log.warning("record_event: %s", e)
@@ -80,8 +78,8 @@ class Memory:
     def recent_events(self, bot: Optional[str] = None,
                       kind: Optional[str] = None,
                       limit: int = 200) -> list[dict]:
-        q = "SELECT ts, bot, kind, action, outcome, score, meta " \
-            "FROM events"
+        q = ("SELECT ts, bot, kind, action, outcome, score, meta "
+             "FROM events")
         args: list[Any] = []
         where = []
         if bot:
@@ -113,16 +111,15 @@ class Memory:
             log.warning("recent_events: %s", e)
             return []
 
-    # ---------- lessons ----------
-
     def add_lesson(self, where: str, error: str,
                    fix: str, bot: str = "",
                    weight: float = 1.0) -> None:
         try:
             with self._lock:
                 self._conn.execute(
-                    "INSERT INTO lessons(ts, bot, where_txt, error_txt, "
-                    "fix_txt, weight) VALUES (?,?,?,?,?,?)",
+                    "INSERT INTO lessons(ts, bot, where_txt, "
+                    "error_txt, fix_txt, weight) "
+                    "VALUES (?,?,?,?,?,?)",
                     (time.time(), bot, where, error[:200],
                      fix[:200], float(weight)))
                 self._conn.commit()
@@ -135,22 +132,20 @@ class Memory:
             with self._lock:
                 cur = self._conn.execute(
                     "SELECT fix_txt, weight FROM lessons "
-                    "WHERE where_txt = ? ORDER BY weight DESC, ts DESC "
-                    "LIMIT 1", (where,))
+                    "WHERE where_txt = ? ORDER BY weight DESC, "
+                    "ts DESC LIMIT 1", (where,))
                 r = cur.fetchone()
             return r[0] if r else None
         except Exception:
             return None
-
-    # ---------- kv ----------
 
     def kv_set(self, k: str, v: Any) -> None:
         try:
             with self._lock:
                 self._conn.execute(
                     "INSERT INTO kv(k, v, ts) VALUES (?,?,?) "
-                    "ON CONFLICT(k) DO UPDATE SET v=excluded.v, "
-                    "ts=excluded.ts",
+                    "ON CONFLICT(k) DO UPDATE SET "
+                    "v=excluded.v, ts=excluded.ts",
                     (k, json.dumps(v, ensure_ascii=False),
                      time.time()))
                 self._conn.commit()
