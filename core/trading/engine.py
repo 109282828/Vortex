@@ -8,7 +8,6 @@ from core.recovery import heal
 from core.selectors import SelectorRegistry
 from core.selector_sync import SelectorSync, default_bundles
 from core.captcha import CaptchaSolver
-from core.captcha_external import ExternalSolver
 from core.stealth import (gauss_pause, human_click, human_move,
                           human_scroll, human_type, human_delay)
 from ui.pages.screen_page import bus as frame_bus
@@ -20,8 +19,7 @@ class TradingBot:
     def __init__(self, account_id: str, cfg: dict, browser: BotBrowser,
                  state_dir: Path, creds: dict,
                  ask_code: Optional[Callable[[str], Awaitable[str]]] = None,
-                 selectors: Optional[SelectorRegistry] = None,
-                 captcha_cfg: Optional[dict] = None):
+                 selectors: Optional[SelectorRegistry] = None):
         self.account_id = account_id
         self.cfg = cfg
         self.browser = browser
@@ -36,7 +34,6 @@ class TradingBot:
         self._last_trade_ts = 0.0
         self._where = f"trading:{account_id}"
         self._captcha: Optional[CaptchaSolver] = None
-        self._captcha_cfg = captcha_cfg or {}
 
     def _load_state(self) -> dict:
         if self.state_file.exists():
@@ -58,17 +55,8 @@ class TradingBot:
         self._stop = True
 
     def _make_captcha(self) -> CaptchaSolver:
-        ext = None
-        ccfg = self._captcha_cfg
-        if ccfg.get("enabled") and ccfg.get("api_key"):
-            solver = ExternalSolver(
-                provider=ccfg.get("provider", "2captcha"),
-                api_key=ccfg.get("api_key", ""),
-                timeout=int(ccfg.get("timeout_s", 180)))
-            ext = solver.solve
         return CaptchaSolver(self.browser, self.state_dir,
-                             ask_code=self.ask_code,
-                             external_solver=ext)
+                             ask_code=self.ask_code)
 
     def _preload_selectors(self, domain: str) -> None:
         bundles = default_bundles().get(domain, {})
