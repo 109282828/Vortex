@@ -1,9 +1,7 @@
 let bridge = null;
-let scene, camera, renderer, clock;
-let bots = {};
-let botMeshes = [];
-let raycaster, mouse;
-let logLines = [];
+let chartMain = null;
+let chartAnalytics = null;
+let logsBuf = [];
 
 function initQWebChannel() {
   if (typeof QWebChannel === "undefined" || !window.qt || !qt.webChannelTransport) {
@@ -20,9 +18,22 @@ function initQWebChannel() {
     bridge.codeRequested.connect(onCodeRequested);
     bridge.configChanged.connect(onConfig);
     bridge.accountsChanged.connect(onAccounts);
+    bridge.modulesChanged.connect(onModules);
+    bridge.timeseriesChanged.connect(onTimeseries);
+    bridge.actionsChanged.connect(onActions);
+    bridge.agentChanged.connect(onAgent);
     nav("main");
+    requestKpis();
+    requestModules();
+    requestTimeseries(7);
+    requestActions();
   });
 }
+
+function requestKpis() { if (bridge) bridge.requestKpis(); }
+function requestModules() { if (bridge) bridge.requestModules(); }
+function requestTimeseries(d) { if (bridge) bridge.requestTimeseries(d); }
+function requestActions() { if (bridge) bridge.requestActions(); }
 
 function nav(page) {
   document.querySelectorAll(".page").forEach(p => p.classList.remove("active"));
@@ -34,15 +45,20 @@ function nav(page) {
   if (page === "settings" && bridge) bridge.getConfig();
   if (page === "tiktok" && bridge) bridge.getAccounts();
   if (page === "chart" && bridge) bridge.getAccounts();
+  if (page === "analytics" && bridge) { requestKpis(); requestTimeseries(30); requestActions(); }
+  if (page === "logs" && bridge) bridge.requestLogs();
 }
 
 function buildNav() {
   const items = [
     ["main", "Главная"],
-    ["tiktok", "TikTok"],
-    ["chart", "График"],
+    ["tiktok", "TikTok Manager"],
+    ["chart", "BinoDex"],
+    ["agent", "AI Agent"],
     ["screen", "Экран"],
-    ["settings", "Настройки"]
+    ["analytics", "Аналитика"],
+    ["settings", "Настройки"],
+    ["logs", "Логи"]
   ];
   const nav = document.getElementById("nav");
   items.forEach(([id, label]) => {
@@ -55,72 +71,47 @@ function buildNav() {
   });
 }
 
-/* ---------- 3D ---------- */
+/* ---------- 3D фон ---------- */
+
+let scene, camera, renderer, clock;
+let bots = {}, botMeshes = [], raycaster, mouse;
 
 function initThree() {
   const canvas = document.getElementById("scene");
   renderer = new THREE.WebGLRenderer({ canvas, antialias: true, alpha: true });
   renderer.setPixelRatio(Math.min(window.devicePixelRatio, 2));
   renderer.setSize(window.innerWidth, window.innerHeight);
-
   scene = new THREE.Scene();
   scene.fog = new THREE.FogExp2(0x05030b, 0.035);
-
   camera = new THREE.PerspectiveCamera(55, window.innerWidth / window.innerHeight, 0.1, 200);
   camera.position.set(0, 9, 16);
   camera.lookAt(0, 0, 0);
-
   const amb = new THREE.AmbientLight(0x7a3cff, 0.7);
   scene.add(amb);
-  const p1 = new THREE.PointLight(0xff2fbf, 2.2, 60);
-  p1.position.set(-8, 10, 6);
-  scene.add(p1);
-  const p2 = new THREE.PointLight(0x7a3cff, 2.2, 60);
-  p2.position.set(8, 8, -6);
-  scene.add(p2);
-
+  const p1 = new THREE.PointLight(0xa855f7, 2.2, 60); p1.position.set(-8, 10, 6); scene.add(p1);
+  const p2 = new THREE.PointLight(0x7a3cff, 2.2, 60); p2.position.set(8, 8, -6); scene.add(p2);
   const grid = new THREE.GridHelper(60, 60, 0x7a3cff, 0x241a3f);
-  grid.position.y = -2;
-  scene.add(grid);
-
-  const floor = new THREE.Mesh(
-    new THREE.PlaneGeometry(80, 80),
-    new THREE.MeshBasicMaterial({ color: 0x080512, transparent: true, opacity: 0.6 })
-  );
-  floor.rotation.x = -Math.PI / 2;
-  floor.position.y = -2.01;
-  scene.add(floor);
-
+  grid.position.y = -2; scene.add(grid);
   clock = new THREE.Clock();
   raycaster = new THREE.Raycaster();
   mouse = new THREE.Vector2();
-
   window.addEventListener("resize", () => {
     camera.aspect = window.innerWidth / window.innerHeight;
     camera.updateProjectionMatrix();
     renderer.setSize(window.innerWidth, window.innerHeight);
   });
-
   canvas.addEventListener("click", onSceneClick);
   animate();
 }
 
 function makeBotMesh(kind) {
-  const color = kind === "tiktok" ? 0xff2fbf : 0x7a3cff;
+  const color = kind === "tiktok" ? 0xa855f7 : 0x7a3cff;
   const geo = new THREE.BoxGeometry(1.1, 1.1, 1.1);
   const mat = new THREE.MeshStandardMaterial({
-    color,
-    emissive: color,
-    emissiveIntensity: 0.55,
-    metalness: 0.6,
-    roughness: 0.25
+    color, emissive: color, emissiveIntensity: 0.55,
+    metalness: 0.6, roughness: 0.25
   });
   const mesh = new THREE.Mesh(geo, mat);
-  const edges = new THREE.LineSegments(
-    new THREE.EdgesGeometry(geo),
-    new THREE.LineBasicMaterial({ color: 0xffffff, transparent: true, opacity: 0.25 })
-  );
-  mesh.add(edges);
   mesh.userData = { kind };
   return mesh;
 }
@@ -130,17 +121,10 @@ function layoutBots() {
   const n = arr.length;
   if (!n) return;
   const cols = Math.ceil(Math.sqrt(n));
-  const rows = Math.ceil(n / cols);
   let i = 0;
   arr.forEach(b => {
-    const col = i % cols;
-    const row = Math.floor(i / cols);
-    const x = (col - (cols - 1) / 2) * 2.4;
-    const z = (row - (rows - 1) / 2) * 2.4;
-    if (b.mesh) {
-      b.mesh.position.set(x, 0, z);
-      b.baseY = 0;
-    }
+    const col = i % cols, row = Math.floor(i / cols);
+    b.mesh.position.set((col - (cols - 1) / 2) * 2.4, 0, (row - 0) * 2.4);
     i++;
   });
 }
@@ -150,8 +134,7 @@ function onBotsChanged(json) {
   try { list = JSON.parse(json); } catch (e) { return; }
   const seen = new Set();
   list.forEach(item => {
-    const id = item.id;
-    seen.add(id);
+    const id = item.id; seen.add(id);
     if (!bots[id]) {
       const mesh = makeBotMesh(item.kind);
       scene.add(mesh);
@@ -159,18 +142,10 @@ function onBotsChanged(json) {
       botMeshes.push(mesh);
     } else {
       bots[id].alive = !!item.alive;
-      bots[id].engine = item.engine || "";
-      const col = item.kind === "tiktok" ? 0xff2fbf : 0x7a3cff;
-      bots[id].mesh.material.emissiveIntensity = bots[id].alive ? 0.55 : 0.15;
-      bots[id].mesh.material.color.setHex(col);
-      bots[id].mesh.material.emissive.setHex(col);
     }
   });
   Object.keys(bots).forEach(id => {
-    if (!seen.has(id)) {
-      scene.remove(bots[id].mesh);
-      delete bots[id];
-    }
+    if (!seen.has(id)) { scene.remove(bots[id].mesh); delete bots[id]; }
   });
   botMeshes = Object.values(bots).map(b => b.mesh);
   layoutBots();
@@ -183,7 +158,7 @@ function animate() {
     if (!b.mesh) return;
     const pulse = b.alive ? 0.5 + 0.5 * Math.sin(t * 2.2 + idx) : 0.1;
     b.mesh.material.emissiveIntensity = 0.25 + pulse * 0.6;
-    b.mesh.position.y = (b.baseY || 0) + Math.sin(t * 1.4 + idx) * 0.15;
+    b.mesh.position.y = Math.sin(t * 1.4 + idx) * 0.15;
     b.mesh.rotation.y += 0.004;
   });
   renderer.render(scene, camera);
@@ -201,38 +176,162 @@ function onSceneClick(e) {
   }
 }
 
-/* ---------- UI data ---------- */
+/* ---------- данные ---------- */
 
 function onStatus(text) {
-  const el = document.getElementById("status");
-  if (el) el.textContent = text;
+  const el = document.getElementById("sys-text");
+  if (el) el.textContent = text || "idle";
 }
 
 function onLogLine(line) {
-  logLines.push(line);
-  if (logLines.length > 200) logLines.shift();
-  const el = document.getElementById("log");
-  if (el) {
-    el.textContent = logLines.join("\n");
-    el.scrollTop = el.scrollHeight;
-  }
+  logsBuf.push(line);
+  if (logsBuf.length > 300) logsBuf.shift();
+  const el = document.getElementById("logs");
+  if (el) { el.textContent = logsBuf.join("\n"); el.scrollTop = el.scrollHeight; }
 }
 
 function onKpis(json) {
-  let data = {};
-  try { data = JSON.parse(json); } catch (e) { return; }
+  let data = {}; try { data = JSON.parse(json); } catch (e) { return; }
   const k = document.getElementById("kpis");
-  if (!k) return;
-  const items = [
-    ["боты живы", data.alive + " / " + data.total],
-    ["tiktok", data.tiktok],
-    ["трейдинг", data.trading],
-    ["капч решено", data.captcha],
-    ["публикаций", data.posts]
-  ];
-  k.innerHTML = items.map(([l, v]) =>
-    `<div class="kpi"><div class="v">${v}</div><div class="l">${l}</div></div>`
+  if (k) {
+    const items = [
+      ["Активные задачи", data.alive + " / " + data.total, "боты"],
+      ["Создано видео", data.videos, "файлов"],
+      ["Публикации 24ч", data.posts_today, "за сегодня"],
+      ["Сделки BinoDex", data.trades, "всего"]
+    ];
+    k.innerHTML = items.map(([l, v, s]) =>
+      `<div class="kpi"><div class="v">${v}</div><div class="l">${l}</div><div class="s">${s}</div></div>`
+    ).join("");
+  }
+  const ak = document.getElementById("ana-kpi");
+  if (ak) {
+    const items = [
+      ["Капч решено", data.captcha_wins],
+      ["Сделок", data.trades],
+      ["Ошибок", data.errors],
+      ["Ботов", data.alive + "/" + data.total]
+    ];
+    ak.innerHTML = items.map(([l, v]) =>
+      `<div class="kpi"><div class="v">${v}</div><div class="l">${l}</div></div>`
+    ).join("");
+  }
+}
+
+function onModules(json) {
+  let list = []; try { list = JSON.parse(json); } catch (e) { return; }
+  const el = document.getElementById("modules");
+  if (!el) return;
+  el.innerHTML = list.map(m =>
+    `<div class="module"><div class="name">${m.name}</div>
+      <div class="badge ${m.ok ? "ok" : "fail"}">${m.ok ? "● Активен" : "○ Ошибка"}</div></div>`
   ).join("");
+}
+
+function onTimeseries(json) {
+  let data = {}; try { data = JSON.parse(json); } catch (e) { return; }
+  const ctx = document.getElementById("chart-main");
+  if (!ctx) return;
+  if (chartMain) chartMain.destroy();
+  chartMain = new Chart(ctx, {
+    type: "line",
+    data: {
+      labels: data.labels || [],
+      datasets: [
+        { label: "события", data: data.events || [], borderColor: "#a855f7", backgroundColor: "rgba(168,85,247,.18)", fill: true, tension: .35 },
+        { label: "сделки", data: data.trades || [], borderColor: "#7a3cff", fill: false, tension: .35 },
+        { label: "публикации", data: data.posts || [], borderColor: "#3ddc84", fill: false, tension: .35 }
+      ]
+    },
+    options: {
+      plugins: { legend: { labels: { color: "#c9bfe6" } } },
+      scales: {
+        x: { ticks: { color: "#8a7fa8" }, grid: { color: "rgba(255,255,255,.05)" } },
+        y: { ticks: { color: "#8a7fa8" }, grid: { color: "rgba(255,255,255,.05)" } }
+      }
+    }
+  });
+  const actx = document.getElementById("chart-analytics");
+  if (actx) {
+    if (chartAnalytics) chartAnalytics.destroy();
+    chartAnalytics = new Chart(actx, {
+      type: "bar",
+      data: {
+        labels: data.labels || [],
+        datasets: [{ label: "события", data: data.events || [], backgroundColor: "rgba(168,85,247,.6)" }]
+      },
+      options: {
+        plugins: { legend: { display: false } },
+        scales: {
+          x: { ticks: { color: "#8a7fa8" } },
+          y: { ticks: { color: "#8a7fa8" } }
+        }
+      }
+    });
+  }
+}
+
+function onActions(json) {
+  let list = []; try { list = JSON.parse(json); } catch (e) { return; }
+  const render = (el, items) => {
+    if (!el) return;
+    el.innerHTML = items.map(a => {
+      const t = a.ts ? new Date(a.ts * 1000).toLocaleTimeString() : "";
+      return `<div class="act"><div>${a.kind || ""} · ${a.action || ""} · ${a.outcome || ""}</div>
+        <div class="t">${t}</div></div>`;
+    }).join("");
+  };
+  render(document.getElementById("actions"), list);
+  render(document.getElementById("ana-actions"), list);
+}
+
+function onAgent(json) {
+  let data = {}; try { data = JSON.parse(json); } catch (e) { return; }
+  const status = document.getElementById("agent-status");
+  const log = document.getElementById("agent-log");
+  if (status) {
+    status.textContent = data.task ?
+      `Задача: ${data.task} · шаг ${data.done}/${data.steps ? data.steps.length : 0} · ${data.status}` :
+      "Агент свободен";
+  }
+  const ring = document.getElementById("ring");
+  const ringVal = document.getElementById("ring-val");
+  if (ring && data.steps && data.steps.length) {
+    const p = Math.round((data.done / data.steps.length) * 100);
+    ring.style.setProperty("--p", p + "%");
+    if (ringVal) ringVal.textContent = p + "%";
+  }
+  const title = document.getElementById("task-title");
+  const sub = document.getElementById("task-sub");
+  if (title) title.textContent = data.task || "Нет активных задач";
+  if (sub) sub.textContent = data.status === "running" ? "Выполняется…" : "Ожидание";
+  if (log) {
+    const lines = (data.log || []).map(l => JSON.stringify(l)).join("\n");
+    log.textContent = lines;
+  }
+}
+
+function onConfig(json) {
+  const ta = document.getElementById("cfg-json");
+  if (ta) ta.value = json;
+}
+
+function onAccounts(json) {
+  let data = {}; try { data = JSON.parse(json); } catch (e) { return; }
+  const tt = document.getElementById("tt-list");
+  const tr = document.getElementById("tr-list");
+  if (tt) {
+    tt.innerHTML = (data.tiktok || []).map(a =>
+      `<div class="list-item"><div>${a.login} · ${a.topic || "auto"}</div>
+       <div class="x" onclick="window._del('tiktok','${a.id}')">✕</div></div>`
+    ).join("");
+  }
+  if (tr) {
+    tr.innerHTML = (data.trading || []).map(a =>
+      `<div class="list-item"><div>${a.email} · ${a.demo ? "demo" : "real"}</div>
+       <div class="x" onclick="window._del('trading','${a.id}')">✕</div></div>`
+    ).join("");
+  }
 }
 
 function onFrame(botId, b64) {
@@ -268,30 +367,6 @@ function submitCode(ok) {
   if (bridge) bridge.submitCode(val);
 }
 
-function onAccounts(json) {
-  let data = {};
-  try { data = JSON.parse(json); } catch (e) { return; }
-  const tt = document.getElementById("tt-list");
-  const tr = document.getElementById("tr-list");
-  if (tt) {
-    tt.innerHTML = (data.tiktok || []).map(a =>
-      `<div class="list-item"><div>${a.login} · ${a.topic || "auto"}</div>
-       <div class="x" onclick="window._del('tiktok','${a.id}')">✕</div></div>`
-    ).join("");
-  }
-  if (tr) {
-    tr.innerHTML = (data.trading || []).map(a =>
-      `<div class="list-item"><div>${a.email} · ${a.demo ? "demo" : "real"}</div>
-       <div class="x" onclick="window._del('trading','${a.id}')">✕</div></div>`
-    ).join("");
-  }
-}
-
-function onConfig(json) {
-  const ta = document.getElementById("cfg-json");
-  if (ta) ta.value = json;
-}
-
 window._del = function (kind, id) {
   if (bridge) bridge.removeAccount(kind, id);
 };
@@ -299,44 +374,52 @@ window._del = function (kind, id) {
 /* ---------- buttons ---------- */
 
 function bindButtons() {
-  const s = document.getElementById("btn-start");
-  const st = document.getElementById("btn-stop");
-  const r = document.getElementById("btn-restart");
-  if (s) s.onclick = () => bridge && bridge.startAll();
-  if (st) st.onclick = () => bridge && bridge.stopAll();
-  if (r) r.onclick = () => bridge && bridge.restartAll();
-
-  const ttAdd = document.getElementById("tt-add");
-  if (ttAdd) ttAdd.onclick = () => {
+  const bind = (id, fn) => {
+    const el = document.getElementById(id);
+    if (el) el.onclick = fn;
+  };
+  bind("q-start", () => bridge && bridge.startAll());
+  bind("q-stop", () => bridge && bridge.stopAll());
+  bind("q-analyze", () => nav("analytics"));
+  bind("q-agent", () => nav("agent"));
+  bind("tt-add", () => {
     const l = document.getElementById("tt-login").value.trim();
     const p = document.getElementById("tt-pass").value;
     if (!l || !p) return;
     if (bridge) bridge.addTikTok(l, p);
     document.getElementById("tt-login").value = "";
     document.getElementById("tt-pass").value = "";
-  };
-
-  const trAdd = document.getElementById("tr-add");
-  if (trAdd) trAdd.onclick = () => {
+  });
+  bind("tr-add", () => {
     const e = document.getElementById("tr-email").value.trim();
     if (!e) return;
     if (bridge) bridge.addTrading(e);
     document.getElementById("tr-email").value = "";
-  };
-
-  const cfgSave = document.getElementById("cfg-save");
-  if (cfgSave) cfgSave.onclick = () => {
+  });
+  bind("cfg-save", () => {
     const ta = document.getElementById("cfg-json");
     if (bridge && ta) bridge.saveConfig(ta.value);
-  };
-
-  const ok = document.getElementById("modal-ok");
-  const cancel = document.getElementById("modal-cancel");
-  if (ok) ok.onclick = () => submitCode(true);
-  if (cancel) cancel.onclick = () => submitCode(false);
+  });
+  bind("agent-run", () => {
+    const inp = document.getElementById("agent-task");
+    if (!inp || !bridge) return;
+    const task = inp.value.trim();
+    if (!task) return;
+    bridge.agentRun(task);
+    inp.value = "";
+  });
+  bind("agent-stop", () => { if (bridge) bridge.agentStop(); });
+  bind("ana-export", () => { if (bridge) bridge.analyticsExport(); });
+  bind("modal-ok", () => submitCode(true));
+  bind("modal-cancel", () => submitCode(false));
+  document.querySelectorAll(".range").forEach(btn => {
+    btn.onclick = () => {
+      document.querySelectorAll(".range").forEach(b => b.classList.remove("active"));
+      btn.classList.add("active");
+      requestTimeseries(parseInt(btn.dataset.days || "7", 10));
+    };
+  });
 }
-
-/* ---------- init ---------- */
 
 window.addEventListener("load", () => {
   buildNav();
