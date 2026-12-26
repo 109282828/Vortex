@@ -69,11 +69,13 @@ class VortexApp:
         self.generator = VideoGenerator(
             self.cfg["tiktok"], DATA_DIR / "videos")
 
+        self.manager = BotManager()
+
         self.shell = Shell()
         if (APP_DIR / "VortexBots.ico").exists():
             self.shell.setWindowIcon(QIcon(str(APP_DIR / "VortexBots.ico")))
 
-        self.main_page = MainPage()
+        self.main_page = MainPage(manager=self.manager)
         self.settings_page = SettingsPage()
         self.tiktok_page = TikTokPage(
             self.tt_store,
@@ -88,7 +90,6 @@ class VortexApp:
         self.shell.register_page("chart", self.chart_page)
         self.shell.register_page("settings", self.settings_page)
 
-        self.manager = BotManager()
         self._rebuild_bots()
 
         self.shell.start_requested.connect(self.start_all)
