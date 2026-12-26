@@ -8,6 +8,7 @@ from core.recovery import heal
 from core.captcha import CaptchaSolver
 from core.captcha_external import ExternalSolver
 from core.selectors import SelectorRegistry
+from core.selector_sync import SelectorSync, default_bundles
 from core.stealth import (gauss_pause, human_click, human_move,
                           human_scroll, human_type, human_delay)
 from core.tiktok import schedule as sched
@@ -24,6 +25,7 @@ class TikTokBot:
         self.browser = browser
         self.state_dir = state_dir
         self.selectors = selectors or SelectorRegistry(state_dir)
+        self.sel_sync = SelectorSync(state_dir, self.selectors)
         self.state_file = state_dir / f"tiktok_{account_id}.json"
         self.state = self._load_state()
         self._stop = False
@@ -66,10 +68,17 @@ class TikTokBot:
                              ask_code=self._ask_code,
                              external_solver=ext)
 
+    def _preload_selectors(self, domain: str) -> None:
+        bundles = default_bundles().get(domain, {})
+        keys = list(bundles.keys())
+        if keys:
+            self.sel_sync.preload(domain, keys, bundles)
+
     async def run(self) -> None:
         await self.browser.start()
         await self._attach_stream()
         self._captcha = self._make_captcha()
+        self._preload_selectors("tiktok")
         log.info("[%s] tiktok bot up", self.account_id)
         try:
             while not self._stop:
@@ -279,6 +288,9 @@ class TikTokBot:
                             wait_until="domcontentloaded", timeout=45000)
             await asyncio.sleep(random.uniform(2.5, 5.0))
             await self._guard_captcha()
+            await self.sel_sync.ensure_domain(
+                page, "tiktok",
+                ["upload_input", "caption_input", "post_btn"])
             file_input = await self.selectors.find(
                 page, "tiktok", "upload_input", timeout=15000)
             if not file_input:
@@ -326,6 +338,7 @@ class TikTokBot:
                             wait_until="domcontentloaded", timeout=45000)
             await asyncio.sleep(random.uniform(1.5, 3.5))
             await self._guard_captcha()
+            await self.sel_sync.ensure_domain(page, "tiktok", ["search_input"])
             inp = await self.selectors.find(
                 page, "tiktok", "search_input", timeout=10000)
             if not inp:
@@ -361,6 +374,7 @@ class TikTokBot:
     async def _like_current(self) -> None:
         page = self.browser.page
         try:
+            await self.sel_sync.ensure_domain(page, "tiktok", ["like_btn"])
             btn = await self.selectors.find(
                 page, "tiktok", "like_btn", timeout=4000)
             if btn:
@@ -376,6 +390,8 @@ class TikTokBot:
         texts = ["это топ", "сохранил", "работает", "надо попробовать",
                  "огонь", "база"]
         try:
+            await self.sel_sync.ensure_domain(
+                page, "tiktok", ["comment_btn", "comment_input"])
             btn = await self.selectors.find(
                 page, "tiktok", "comment_btn", timeout=4000)
             if btn:
@@ -397,6 +413,7 @@ class TikTokBot:
     async def _follow_current(self) -> None:
         page = self.browser.page
         try:
+            await self.sel_sync.ensure_domain(page, "tiktok", ["follow_btn"])
             btn = await self.selectors.find(
                 page, "tiktok", "follow_btn", timeout=4000)
             if btn:
