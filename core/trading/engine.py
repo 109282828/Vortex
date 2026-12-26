@@ -6,6 +6,7 @@ from core.logger import get_logger
 from core.browser import BotBrowser
 from core.recovery import heal
 from core.selectors import SelectorRegistry
+from core.selector_sync import SelectorSync, default_bundles
 from core.captcha import CaptchaSolver
 from core.captcha_external import ExternalSolver
 from core.stealth import (gauss_pause, human_click, human_move,
@@ -27,6 +28,7 @@ class TradingBot:
         self.creds = creds
         self.ask_code = ask_code
         self.selectors = selectors or SelectorRegistry(state_dir)
+        self.sel_sync = SelectorSync(state_dir, self.selectors)
         self.state_file = state_dir / f"trading_{account_id}.json"
         self.state = self._load_state()
         self._stop = False
@@ -67,10 +69,17 @@ class TradingBot:
                              ask_code=self.ask_code,
                              external_solver=ext)
 
+    def _preload_selectors(self, domain: str) -> None:
+        bundles = default_bundles().get(domain, {})
+        keys = list(bundles.keys())
+        if keys:
+            self.sel_sync.preload(domain, keys, bundles)
+
     async def run(self) -> None:
         await self.browser.start()
         await self._attach_stream()
         self._captcha = self._make_captcha()
+        self._preload_selectors("trading")
         log.info("[%s] trading bot up", self.account_id)
         try:
             await self._login_flow()
@@ -151,6 +160,10 @@ class TradingBot:
                         timeout=60000)
         await asyncio.sleep(random.uniform(2.5, 5.0))
         await self._guard_captcha()
+        await self.sel_sync.ensure_domain(
+            page, "trading",
+            ["start_trade", "email_input", "policy_checkbox",
+             "continue_btn", "code_input"])
         btn = await self._find("start_trade")
         if btn:
             await self._click_el(btn)
@@ -193,6 +206,11 @@ class TradingBot:
         log.info("[%s] login flow done", self.account_id)
 
     async def _trade_tick(self) -> None:
+        await self.sel_sync.ensure_domain(
+            self.browser.page, "trading",
+            ["close_ad", "add_pair", "pair_usdjpy", "amount_input",
+             "topup_open", "topup_btn", "expiry_btn", "expiry_opt",
+             "buy_btn", "sell_btn"])
         await self._dismiss_ads()
         await self._ensure_pair()
         await self._maybe_topup_demo()
@@ -296,7 +314,6 @@ class TradingBot:
             pass
 
     async def _detect_direction(self) -> Optional[str]:
-        """Читает canvas-график. Если данных нет — ждём и повторяем, без random."""
         page = self.browser.page
         try:
             data = await page.evaluate("""() => {
