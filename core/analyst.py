@@ -9,16 +9,11 @@ log = get_logger("vortex.analyst")
 
 
 class Analyst:
-    """Считает, что работает, а что нет, по истории событий."""
-
     def __init__(self, mem=None):
         self.mem = mem or get_memory()
 
-    # ---------- общий анализ ----------
-
     def action_scores(self, bot: str, kind: str,
                       since_s: float = 24 * 3600) -> dict[str, float]:
-        """Средний score по action для kind. Больше — лучше."""
         now = time.time()
         rows = self.mem.recent_events(bot=bot, kind=kind,
                                       limit=2000)
@@ -44,8 +39,6 @@ class Analyst:
                 ok += 1
         return (ok / total) if total else 0.0
 
-    # ---------- tiktok ----------
-
     def best_topic(self, bot: str) -> str | None:
         rows = self.mem.recent_events(bot=bot, kind="publish",
                                       limit=500)
@@ -57,7 +50,8 @@ class Analyst:
         if not scores:
             return None
         ranked = sorted(
-            ((t, sum(v) / len(v), len(v)) for t, v in scores.items()),
+            ((t, sum(v) / len(v), len(v))
+             for t, v in scores.items()),
             key=lambda x: (x[1], x[2]), reverse=True)
         return ranked[0][0]
 
@@ -72,8 +66,6 @@ class Analyst:
             return None
         return max(buckets.items(),
                    key=lambda kv: sum(kv[1]) / len(kv[1]))[0]
-
-    # ---------- trading ----------
 
     def best_direction(self, bot: str,
                        since_s: float = 24 * 3600
@@ -95,11 +87,10 @@ class Analyst:
         avg = sum(best[1]) / len(best[1])
         return best[0], avg
 
-    # ---------- селекторы ----------
-
     def broken_selectors(self, domain: str,
                          threshold: int = 3) -> list[str]:
-        rows = self.mem.recent_events(kind="selector", limit=5000)
+        rows = self.mem.recent_events(kind="selector",
+                                      limit=5000)
         bad: dict[str, int] = defaultdict(int)
         for r in rows:
             if (r.get("meta") or {}).get("domain") != domain:
