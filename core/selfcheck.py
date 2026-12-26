@@ -3,18 +3,19 @@ import os, shutil
 from pathlib import Path
 from core.logger import get_logger
 from core.recovery import heal
+from core.memory import get_memory
 
 log = get_logger("vortex.selfcheck")
 
 
 def selfcheck(cfg: dict) -> dict:
-    """Проверяет окружение и сам лечит, что может."""
     result = {
         "python": True,
         "ffmpeg": False,
         "browsers": {},
         "ollama": False,
         "xtts": False,
+        "memory": False,
         "fixes": [],
     }
 
@@ -71,6 +72,16 @@ def selfcheck(cfg: dict) -> dict:
         result["xtts"] = True
     except Exception:
         result["xtts"] = False
+
+    # memory
+    try:
+        mem = get_memory()
+        mem.kv_set("selfcheck.ts", 1)
+        v = mem.kv_get("selfcheck.ts")
+        result["memory"] = bool(v)
+    except Exception as e:
+        log.warning("memory: %s", e)
+        result["fixes"].append("memory broken")
 
     log.info("selfcheck: %s", result)
     return result
