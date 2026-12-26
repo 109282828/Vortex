@@ -8,6 +8,13 @@ log = get_logger("vortex.bootstrap")
 
 APP_DIR = Path(os.environ.get(
     "APPDATA", str(Path.home()))) / "VortexBots"
+try:
+    APP_DIR.mkdir(parents=True, exist_ok=True)
+except Exception:
+    APP_DIR = Path(os.environ.get(
+        "TEMP", str(Path.home()))) / "VortexBots"
+    APP_DIR.mkdir(parents=True, exist_ok=True)
+
 MARKER = APP_DIR / "bootstrap.json"
 
 
@@ -21,11 +28,14 @@ def _load_marker() -> dict:
 
 
 def _save_marker(data: dict) -> None:
-    APP_DIR.mkdir(parents=True, exist_ok=True)
-    tmp = MARKER.with_suffix(".tmp")
-    tmp.write_text(json.dumps(data, ensure_ascii=False,
-                              indent=2), "utf-8")
-    tmp.replace(MARKER)
+    try:
+        APP_DIR.mkdir(parents=True, exist_ok=True)
+        tmp = MARKER.with_suffix(".tmp")
+        tmp.write_text(json.dumps(data, ensure_ascii=False,
+                                  indent=2), "utf-8")
+        tmp.replace(MARKER)
+    except Exception as e:
+        log.warning("save marker: %s", e)
 
 
 def _which(name: str) -> Optional[str]:
@@ -50,7 +60,8 @@ def ensure_python_deps() -> bool:
 
 
 def ensure_playwright_browsers() -> dict:
-    result = {"chromium": False, "firefox": False, "webkit": False}
+    result = {"chromium": False, "firefox": False,
+              "webkit": False}
     try:
         from playwright.sync_api import sync_playwright  # noqa
     except Exception as e:
@@ -146,7 +157,8 @@ def ensure_all(cfg: dict, force: bool = False) -> dict:
     if marker.get("done") and not force:
         return marker
     t0 = time.time()
-    state = {"started": time.time(), "done": False, "steps": {}}
+    state = {"started": time.time(), "done": False,
+             "steps": {}}
     log.info("bootstrap: start (check-only mode)")
     state["steps"]["deps"] = ensure_python_deps()
     state["steps"]["browsers"] = ensure_playwright_browsers()
