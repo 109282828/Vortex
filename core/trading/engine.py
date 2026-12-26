@@ -1,5 +1,5 @@
 from __future__ import annotations
-import asyncio, random, re, time
+import asyncio, json, random, re, time
 from pathlib import Path
 from typing import Optional, Callable, Awaitable
 from core.logger import get_logger
@@ -9,7 +9,7 @@ from core.selectors import SelectorRegistry
 from core.selector_sync import SelectorSync, default_bundles
 from core.captcha import CaptchaSolver
 from core.stealth import (gauss_pause, human_click, human_move,
-                          human_scroll, human_type, human_delay)
+                          human_type, human_delay)
 from ui.pages.screen_page import bus as frame_bus
 
 log = get_logger("vortex.trading")
@@ -142,6 +142,8 @@ class TradingBot:
         return await self.selectors.find(self.browser.page, "trading",
                                          key, timeout=timeout)
 
+    # ---------- login ----------
+
     async def _login_flow(self) -> None:
         page = self.browser.page
         await page.goto(self.cfg["site"], wait_until="domcontentloaded",
@@ -225,13 +227,24 @@ class TradingBot:
         digits = await page.query_selector_all(
             'input[inputmode="numeric"], input[maxlength="1"]')
         if len(digits) >= 4:
-            for i, ch in enumerate(code_s[:len(digits)]):
+            for i, ch in enumerate(code_s):
+                if i >= len(digits):
+                    break
                 try:
                     await digits[i].click()
                     await page.keyboard.type(ch)
                     await asyncio.sleep(random.uniform(0.08, 0.22))
                 except Exception:
                     continue
+            if len(digits) > len(code_s):
+                for i in range(len(code_s), len(digits)):
+                    try:
+                        await digits[i].click()
+                        await page.keyboard.type(
+                            random.choice("0123456789"))
+                        await asyncio.sleep(random.uniform(0.08, 0.22))
+                    except Exception:
+                        continue
         else:
             inp = await self._find("code_input")
             if inp:
@@ -292,6 +305,8 @@ class TradingBot:
             pass
         return False
 
+    # ---------- trade ----------
+
     async def _trade_tick(self) -> None:
         await self.sel_sync.ensure_domain(
             self.browser.page, "trading",
@@ -337,15 +352,15 @@ class TradingBot:
             return
         page = self.browser.page
         try:
-            opener = await self._find("topup_open", timeout=3500)
+            opener = await page.query_selector(
+                '[data-testid*="topup" i], '
+                '[aria-label*="пополн" i]')
             if not opener:
                 opener = await page.query_selector(
-                    '[data-testid*="topup" i], '
                     '[class*="topup" i] button, '
                     '[class*="deposit" i] button')
             if not opener:
-                opener = await page.query_selector(
-                    'button:has-text("+")')
+                opener = await self._find("topup_open", timeout=2500)
             if opener:
                 await self._click_el(opener)
                 await asyncio.sleep(random.uniform(1.0, 2.2))
@@ -372,6 +387,9 @@ class TradingBot:
     async def _set_amount_pct(self) -> None:
         page = self.browser.page
         bal = await self._read_balance()
+        if bal is not None:
+            self.state["balance"] = bal
+            self._save_state()
         amount = 1.0
         if bal is not None:
             amount = max(1.0, round(bal * self.cfg["trade_pct"], 2))
@@ -395,7 +413,7 @@ class TradingBot:
                 await asyncio.sleep(random.uniform(0.4, 1.0))
         try:
             txt = await page.inner_text("body")
-            m = re.search(r"(\d{1,2})\s*сек", txt)
+            m = re.search(r"(\d{1,2})\s*(?:сек|s\b|seconds?)", txt, re.I)
             if m and int(m.group(1)) < self.cfg["min_close_seconds"] \
                     and sel:
                 await self._click_el(sel)
@@ -427,7 +445,9 @@ class TradingBot:
                 const ctx = canvas.getContext('2d');
                 if (!ctx) return null;
                 const w = canvas.width, h = canvas.height;
-                const img = ctx.getImageData(0, 0, w, h).data;
+                let img;
+                try { img = ctx.getImageData(0, 0, w, h).data; }
+                catch (e) { return null; }
                 let up = 0, down = 0, prevY = null;
                 for (let x = Math.floor(w * 0.55); x < w;
                      x += Math.max(2, Math.floor(w / 200))) {
@@ -506,11 +526,15 @@ class TradingBot:
                 for (const s of sels) {
                     const el = document.querySelector(s);
                     if (el) {
-                        const raw = (el.innerText || '')
-                            .replace(/\\s+/g, '')
+                        let raw = (el.innerText || '')
+                            .replace(/[\\s\\u00a0]+/g, '')
                             .replace(/[^\\d.,]/g, '');
-                        const t = raw.replace(',', '.');
-                        const n = parseFloat(t);
+                        if (raw.includes(',') && raw.includes('.')) {
+                            raw = raw.replace(/,/g, '');
+                        } else if (raw.includes(',')) {
+                            raw = raw.replace(',', '.');
+                        }
+                        const n = parseFloat(raw);
                         if (!isNaN(n)) return n;
                     }
                 }
@@ -542,11 +566,14 @@ class TradingBot:
                         self.account_id, direction)
             self._learn("trade", f"{key} not found", "skip")
             return
+        before = len(self.state["trades"])
         await self._click_el(btn)
         await asyncio.sleep(random.uniform(0.8, 1.6))
         self.state["trades"].append({
             "ts": time.time(), "dir": direction,
             "pair": self.cfg["pair"], "pct": self.cfg["trade_pct"]})
+        if len(self.state["trades"]) == before:
+            return
         self.state["trades"] = self.state["trades"][-200:]
         self._save_state()
         log.info("[%s] trade %s", self.account_id, direction)
@@ -558,9 +585,16 @@ class TradingBot:
                 await self.browser.page.inner_text("body")
             txt = (txt or "").replace("\u00a0", " ")
             m = re.search(
-                r"(\d[\d\s]{2,})\s*(?:[₽$€]|USD|RUB|EUR)", txt)
+                r"(?:(?:USD|RUB|EUR)\s*)?"
+                r"(\d[\d\s]*(?:[.,]\d+)?)\s*(?:[₽$€]|USD|RUB|EUR)",
+                txt)
             if m:
-                return float(m.group(1).replace(" ", ""))
+                raw = m.group(1).replace(" ", "")
+                if raw.count(",") == 1 and raw.count(".") == 0:
+                    raw = raw.replace(",", ".")
+                elif raw.count(",") >= 1 and raw.count(".") >= 1:
+                    raw = raw.replace(",", "")
+                return float(raw)
         except Exception:
             pass
         return None
