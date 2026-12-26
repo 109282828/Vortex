@@ -26,6 +26,7 @@ jobs:
         run: >
           pyinstaller --noconfirm --onefile --windowed
           --name VortexBots --icon=VortexBots.ico
+          --add-data "config/defaults.json;config"
           --collect-all PyQt6
           --collect-all tzdata
           --collect-all playwright
