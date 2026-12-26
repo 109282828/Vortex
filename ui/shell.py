@@ -1,13 +1,102 @@
 from __future__ import annotations
+import json
 from pathlib import Path
-from PyQt6.QtCore import Qt, QUrl
+from typing import Callable, Optional
+
+from PyQt6.QtCore import Qt, QUrl, QObject, pyqtSignal, pyqtSlot
 from PyQt6.QtGui import QIcon
-from PyQt6.QtWebEngineWidgets import QWebEngineView
 from PyQt6.QtWebEngineCore import QWebEngineSettings
+from PyQt6.QtWebEngineWidgets import QWebEngineView
 from PyQt6.QtWebChannel import QWebChannel
 from PyQt6.QtWidgets import QMainWindow, QWidget, QVBoxLayout
+
 from config.store import app_dir
-from ui.web_bridge import WebBridge
+
+
+class WebBridge(QObject):
+    """Мост Python ↔ JS. JS вызывает методы с @pyqtSlot,
+    Python шлёт сигналы в JS."""
+
+    # Python → JS
+    botsChanged = pyqtSignal(str)
+    statusChanged = pyqtSignal(str)
+    logLine = pyqtSignal(str)
+    frameReady = pyqtSignal(str, str)
+    kpisChanged = pyqtSignal(str)
+    codeRequested = pyqtSignal(str)
+    configChanged = pyqtSignal(str)
+    accountsChanged = pyqtSignal(str)
+
+    # JS → Python
+    startRequested = pyqtSignal()
+    stopRequested = pyqtSignal()
+    restartRequested = pyqtSignal()
+    tiktokAddRequested = pyqtSignal(str, str)
+    tradingAddRequested = pyqtSignal(str)
+    removeAccountRequested = pyqtSignal(str, str)
+    configSaveRequested = pyqtSignal(str)
+    configGetRequested = pyqtSignal()
+    accountsGetRequested = pyqtSignal()
+
+    def __init__(self, parent=None):
+        super().__init__(parent)
+        self._code_cb: Optional[Callable[[str], None]] = None
+
+    # ---------- JS → Python ----------
+
+    @pyqtSlot()
+    def startAll(self):
+        self.startRequested.emit()
+
+    @pyqtSlot()
+    def stopAll(self):
+        self.stopRequested.emit()
+
+    @pyqtSlot()
+    def restartAll(self):
+        self.restartRequested.emit()
+
+    @pyqtSlot(str, str)
+    def addTikTok(self, login: str, password: str):
+        self.tiktokAddRequested.emit(login, password)
+
+    @pyqtSlot(str)
+    def addTrading(self, email: str):
+        self.tradingAddRequested.emit(email)
+
+    @pyqtSlot(str, str)
+    def removeAccount(self, kind: str, account_id: str):
+        self.removeAccountRequested.emit(kind, account_id)
+
+    @pyqtSlot(str)
+    def saveConfig(self, payload: str):
+        self.configSaveRequested.emit(payload)
+
+    @pyqtSlot()
+    def getConfig(self):
+        self.configGetRequested.emit()
+
+    @pyqtSlot()
+    def getAccounts(self):
+        self.accountsGetRequested.emit()
+
+    @pyqtSlot(str)
+    def submitCode(self, code: str):
+        cb = self._code_cb
+        self._code_cb = None
+        if cb:
+            try:
+                cb(code or "")
+            except Exception:
+                pass
+
+    # ---------- Python → JS helpers ----------
+
+    def set_code_callback(self, cb: Optional[Callable[[str], None]]):
+        self._code_cb = cb
+
+    def ask_code(self, prompt: str):
+        self.codeRequested.emit(prompt)
 
 
 class Shell(QMainWindow):
@@ -23,13 +112,20 @@ class Shell(QMainWindow):
         self.bridge = WebBridge(self)
 
         self.view = QWebEngineView(self)
-        settings = self.view.settings()
-        settings.setAttribute(
-            QWebEngineSettings.WebAttribute.LocalContentCanAccessRemoteUrls, True)
-        settings.setAttribute(
-            QWebEngineSettings.WebAttribute.LocalContentCanAccessFileUrls, True)
-        settings.setAttribute(
+        s = self.view.settings()
+        s.setAttribute(
+            QWebEngineSettings.WebAttribute.LocalContentCanAccessRemoteUrls,
+            True)
+        s.setAttribute(
+            QWebEngineSettings.WebAttribute.LocalContentCanAccessFileUrls,
+            True)
+        s.setAttribute(
             QWebEngineSettings.WebAttribute.JavascriptEnabled, True)
+        s.setAttribute(
+            QWebEngineSettings.WebAttribute.WebGLEnabled, True)
+        s.setAttribute(
+            QWebEngineSettings.WebAttribute.Accelerated2dCanvasEnabled,
+            True)
 
         self.channel = QWebChannel(self.view.page())
         self.channel.registerObject("bridge", self.bridge)
@@ -41,8 +137,12 @@ class Shell(QMainWindow):
         lay.addWidget(self.view)
         self.setCentralWidget(host)
 
-        html = Path(__file__).resolve().parent / "web" / "index.html"
-        self.view.load(QUrl.fromLocalFile(str(html)))
+        web_dir = Path(__file__).resolve().parent / "web"
+        index = web_dir / "index.html"
+        self.view.load(QUrl.fromLocalFile(str(index)))
 
     def set_status(self, text: str) -> None:
         self.bridge.statusChanged.emit(text)
+
+    def log_line(self, line: str) -> None:
+        self.bridge.logLine.emit(line)
