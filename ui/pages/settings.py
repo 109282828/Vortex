@@ -2,10 +2,11 @@ from __future__ import annotations
 import json
 from typing import Any
 from PyQt6.QtCore import Qt, pyqtSignal
-from PyQt6.QtWidgets import (QWidget, QVBoxLayout, QHBoxLayout, QLabel,
-                             QScrollArea, QFrame, QLineEdit, QPushButton,
-                             QFormLayout, QSpinBox, QDoubleSpinBox,
-                             QCheckBox, QMessageBox)
+from PyQt6.QtWidgets import (QWidget, QVBoxLayout, QHBoxLayout,
+                             QLabel, QScrollArea, QFrame,
+                             QLineEdit, QPushButton, QFormLayout,
+                             QSpinBox, QDoubleSpinBox, QCheckBox,
+                             QMessageBox)
 from ui import theme
 from ui.pages.captcha_stats import CaptchaStatsWidget
 from config import store as cfg_store
@@ -29,15 +30,17 @@ class SettingsPage(QWidget):
         head.addStretch(1)
         self.btn_save = QPushButton("Сохранить")
         self.btn_save.setProperty("class", "primary")
-        self.btn_save.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.btn_save.setCursor(
+            Qt.CursorShape.PointingHandCursor)
         self.btn_save.clicked.connect(self._save)
         head.addWidget(self.btn_save)
         outer.addLayout(head)
 
         hint = QLabel(
-            "Меняется всё: параметры, лимиты, тайминги, темы, ссылки, "
-            "поведение. Сохраняется в %APPDATA%/VortexBots/config.json "
-            "атомарно; пароли, токены и API-ключи шифруются.")
+            "Меняется всё: параметры, лимиты, тайминги, темы, "
+            "ссылки, поведение. Сохраняется в "
+            "%APPDATA%/VortexBots/config.json атомарно; пароли, "
+            "токены и API-ключи шифруются.")
         hint.setProperty("class", "sub")
         hint.setWordWrap(True)
         outer.addWidget(hint)
@@ -74,12 +77,13 @@ class SettingsPage(QWidget):
 
         title = QLabel(name.upper())
         title.setStyleSheet(
-            f"font-size: 14px; font-weight: 800; color: {theme.ACCENT}; "
-            f"letter-spacing: 2px;")
+            f"font-size: 14px; font-weight: 800; "
+            f"color: {theme.ACCENT}; letter-spacing: 2px;")
         root.addWidget(title)
 
         form = QFormLayout()
-        form.setLabelAlignment(Qt.AlignmentFlag.AlignLeft)
+        form.setLabelAlignment(
+            Qt.AlignmentFlag.AlignLeft)
         form.setHorizontalSpacing(18)
         form.setVerticalSpacing(10)
         root.addLayout(form)
@@ -88,7 +92,8 @@ class SettingsPage(QWidget):
             path = f"{name}.{key}"
             widget = self._make_widget(path, val)
             lbl = QLabel(key)
-            lbl.setStyleSheet(f"color: {theme.MUTED}; font-size: 13px;")
+            lbl.setStyleSheet(
+                f"color: {theme.MUTED}; font-size: 13px;")
             form.addRow(lbl, widget)
 
         card._form = form
@@ -126,6 +131,7 @@ class SettingsPage(QWidget):
 
     def _save(self) -> None:
         data = cfg_store.load()
+        errors: list[str] = []
         for path, (kind, widget) in self._fields.items():
             section, key = path.split(".", 1)
             if section not in data or key not in data[section]:
@@ -142,17 +148,26 @@ class SettingsPage(QWidget):
                 else:
                     data[section][key] = widget.text()
             except Exception as e:
-                QMessageBox.warning(self, "Настройки",
-                                    f"Ошибка в {path}: {e}")
-                return
+                errors.append(f"{path}: {e}")
         try:
             cfg_store.save(data)
         except Exception as e:
-            QMessageBox.warning(self, "Настройки", f"Не сохранено: {e}")
+            QMessageBox.warning(self, "Настройки",
+                                f"Не сохранено: {e}")
             return
         self.saved.emit()
-        self.captcha_stats.refresh()
-        QMessageBox.information(self, "Настройки", "Сохранено.")
+        try:
+            self.captcha_stats.refresh()
+        except Exception:
+            pass
+        if errors:
+            QMessageBox.warning(
+                self, "Настройки",
+                "Сохранено, но некоторые поля пропущены:\n" +
+                "\n".join(errors[:10]))
+        else:
+            QMessageBox.information(self, "Настройки",
+                                    "Сохранено.")
 
     def reload(self) -> None:
         while self.vlay.count():
