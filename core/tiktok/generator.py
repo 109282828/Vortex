@@ -1,5 +1,5 @@
 from __future__ import annotations
-import asyncio, hashlib, math, random, time, os, subprocess
+import asyncio, hashlib, math, random, time
 from pathlib import Path
 from typing import Optional
 from PIL import Image, ImageDraw, ImageFont, ImageFilter
@@ -7,6 +7,7 @@ from moviepy.editor import (VideoClip, ImageClip, AudioFileClip,
                             concatenate_videoclips)
 from core.logger import get_logger
 from core.voice import get_voice
+from core.llm import LLM
 
 log = get_logger("vortex.tiktok.gen")
 
@@ -79,6 +80,7 @@ class VideoGenerator:
         self.work_dir = work_dir
         self.work_dir.mkdir(parents=True, exist_ok=True)
         self.voice = get_voice(language="ru")
+        self.llm = LLM(cfg.get("llm") or {})
 
     async def generate(self, account_id: str, topic: str,
                        trends: list[dict]) -> Optional[Path]:
@@ -86,13 +88,11 @@ class VideoGenerator:
                                        account_id, topic, trends)
 
     def _best_audio_from_trends(self, trends: list[dict]) -> Optional[Path]:
-        """Ищет в трендах референс голоса и добавляет в базу VoiceEngine."""
         if not trends:
             return None
-        best = sorted(
-            trends,
-            key=lambda t: (t.get("likes", 0), t.get("duration", 0) or 0),
-            reverse=True)[:5]
+        best = sorted(trends, key=lambda t: (t.get("likes", 0),
+                                             t.get("duration", 0) or 0),
+                      reverse=True)[:5]
         for t in best:
             url = (t.get("src") or t.get("url") or "").strip()
             if not url:
@@ -103,12 +103,11 @@ class VideoGenerator:
                     ref = self.voice.add_reference(audio, tag="trend")
                     if ref:
                         return ref
-            except Exception as e:
-                log.debug("trend audio skip: %s", e)
+            except Exception:
+                continue
         return None
 
     def _download_audio(self, url: str) -> Optional[Path]:
-        """Скачивает аудио из видео через yt-dlp (если он есть)."""
         try:
             import yt_dlp  # noqa
         except Exception:
@@ -128,24 +127,23 @@ class VideoGenerator:
                 ydl.extract_info(url, download=True)
             for p in out_dir.glob("ref_*.wav"):
                 return p
-        except Exception as e:
-            log.debug("yt-dlp: %s", e)
+        except Exception:
+            pass
         return None
 
     def _generate_sync(self, account_id: str, topic: str,
                        trends: list[dict]) -> Optional[Path]:
         try:
-            # 1) лучший голос из трендов (если есть)
             best_ref = self._best_audio_from_trends(trends)
-
             uid = hashlib.sha256(
                 f"{account_id}:{topic}:{time.time()}".encode()
             ).hexdigest()[:10]
             run_dir = self.work_dir / uid
             run_dir.mkdir(parents=True, exist_ok=True)
 
-            beats = self._beats_from_trends(topic, trends)
+            beats = self._llm_beats(topic) or self._beats_from_trends(topic, trends)
             full_text = " ".join(beats)
+
             vo = run_dir / "voice.wav"
             voice_path = self.voice.synth(
                 full_text, vo, rate=random.randint(165, 185),
@@ -186,6 +184,36 @@ class VideoGenerator:
             log.error("[%s] generate failed: %s", account_id, e)
             return None
 
+    def _llm_beats(self, topic: str) -> Optional[list[str]]:
+        if not self.llm.available():
+            return None
+        scenes = self.llm.scenes(topic, duration=15)
+        if not scenes:
+            return None
+        beats = [str(s.get("text") or "").strip() for s in scenes if s.get("text")]
+        beats = [b for b in beats if b]
+        if not beats:
+            return None
+        log.info("[%s] LLM scenes: %d", "gen", len(beats))
+        return beats
+
+    def _beats_from_trends(self, topic: str, trends: list[dict]) -> list[str]:
+        hooks = [f"смотри, что делает {topic}",
+                 f"это меняет всё про {topic}",
+                 f"секрет {topic}, который скрывают",
+                 f"почему {topic} работает"]
+        bodies = ["шаг один: начни с простого",
+                  "шаг два: не делай резких движений",
+                  "шаг три: повторяй каждый день",
+                  "главное — ритм и терпение"]
+        cta = ["сохрани, чтобы не потерять", "попробуй сегодня",
+               f"подпишись на {topic}"]
+        n_body = random.randint(1, 2)
+        beats = [random.choice(hooks)]
+        beats += random.sample(bodies, k=n_body)
+        beats.append(random.choice(cta))
+        return beats
+
     def _make_banner(self, topic: str, out_mp4: Path) -> Path:
         dur = 3.2
 
@@ -217,20 +245,3 @@ class VideoGenerator:
         clip.write_videofile(str(out_mp4), fps=FPS, codec="libx264",
                              audio_codec="aac", logger=None)
         return out_mp4
-
-    def _beats_from_trends(self, topic: str, trends: list[dict]) -> list[str]:
-        hooks = [f"смотри, что делает {topic}",
-                 f"это меняет всё про {topic}",
-                 f"секрет {topic}, который скрывают",
-                 f"почему {topic} работает"]
-        bodies = ["шаг один: начни с простого",
-                  "шаг два: не делай резких движений",
-                  "шаг три: повторяй каждый день",
-                  "главное — ритм и терпение"]
-        cta = ["сохрани, чтобы не потерять", "попробуй сегодня",
-               f"подпишись на {topic}"]
-        n_body = random.randint(1, 2)
-        beats = [random.choice(hooks)]
-        beats += random.sample(bodies, k=n_body)
-        beats.append(random.choice(cta))
-        return beats
