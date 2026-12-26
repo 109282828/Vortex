@@ -1,5 +1,5 @@
 from __future__ import annotations
-import math, random, hashlib, json
+import asyncio, math, random, hashlib, json
 from dataclasses import dataclass, field
 
 @dataclass
