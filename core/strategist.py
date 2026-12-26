@@ -1,5 +1,5 @@
 from __future__ import annotations
-import math, random, time
+import math, random
 from typing import Iterable
 from core.logger import get_logger
 from core.memory import get_memory
@@ -9,9 +9,6 @@ log = get_logger("vortex.strategist")
 
 
 class Strategist:
-    """Выбирает действие по UCB1 (баланс «использовать лучшее» и
-    «исследовать новое»), чтобы бот сам учился."""
-
     def __init__(self, mem=None):
         self.mem = mem or get_memory()
         self.analyst = analyst
@@ -25,7 +22,7 @@ class Strategist:
         scores = self.analyst.action_scores(bot, kind, since_s)
         rows = self.mem.recent_events(bot=bot, kind=kind,
                                       limit=2000)
-        now = time.time()
+        now = __import__("time").time()
         counts: dict[str, int] = {}
         for r in rows:
             if now - r["ts"] > since_s:
@@ -41,14 +38,13 @@ class Strategist:
             if n == 0:
                 val = 100.0
             else:
-                val = mean + math.sqrt(2.0 * math.log(total + 1) / n)
+                val = mean + math.sqrt(
+                    2.0 * math.log(total + 1) / n)
             val += random.uniform(-0.01, 0.01)
             if val > best_val:
                 best_val = val
                 best = a
         return best
-
-    # ---------- tiktok ----------
 
     def tiktok_action(self, bot: str) -> str:
         actions = ["search", "recs", "analyze", "like",
@@ -62,8 +58,6 @@ class Strategist:
             if random.random() < 0.75:
                 return best
         return self.ucb_pick(bot, "tt_topic", topics)
-
-    # ---------- trading ----------
 
     def trading_direction(self, bot: str,
                           detected: str | None) -> str:
