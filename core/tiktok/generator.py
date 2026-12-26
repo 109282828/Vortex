@@ -1,5 +1,5 @@
 from __future__ import annotations
-import asyncio, hashlib, math, random, time
+import asyncio, hashlib, math, random, time, os, subprocess
 from pathlib import Path
 from typing import Optional
 from PIL import Image, ImageDraw, ImageFont, ImageFilter
@@ -74,21 +74,70 @@ def _scene_clip(text: str, duration: float, idx: int, topic: str) -> ImageClip:
     return ImageClip(base).set_duration(duration)
 
 class VideoGenerator:
-    def __init__(self, cfg: dict, work_dir: Path,
-                 speaker_wav: Optional[str] = None):
+    def __init__(self, cfg: dict, work_dir: Path):
         self.cfg = cfg
         self.work_dir = work_dir
         self.work_dir.mkdir(parents=True, exist_ok=True)
-        self.voice = get_voice(speaker_wav=speaker_wav)
+        self.voice = get_voice(language="ru")
 
     async def generate(self, account_id: str, topic: str,
                        trends: list[dict]) -> Optional[Path]:
         return await asyncio.to_thread(self._generate_sync,
                                        account_id, topic, trends)
 
+    def _best_audio_from_trends(self, trends: list[dict]) -> Optional[Path]:
+        """Ищет в трендах референс голоса и добавляет в базу VoiceEngine."""
+        if not trends:
+            return None
+        best = sorted(
+            trends,
+            key=lambda t: (t.get("likes", 0), t.get("duration", 0) or 0),
+            reverse=True)[:5]
+        for t in best:
+            url = (t.get("src") or t.get("url") or "").strip()
+            if not url:
+                continue
+            try:
+                audio = self._download_audio(url)
+                if audio:
+                    ref = self.voice.add_reference(audio, tag="trend")
+                    if ref:
+                        return ref
+            except Exception as e:
+                log.debug("trend audio skip: %s", e)
+        return None
+
+    def _download_audio(self, url: str) -> Optional[Path]:
+        """Скачивает аудио из видео через yt-dlp (если он есть)."""
+        try:
+            import yt_dlp  # noqa
+        except Exception:
+            return None
+        out_dir = self.work_dir / "refs"
+        out_dir.mkdir(parents=True, exist_ok=True)
+        tpl = out_dir / f"ref_{int(time.time())}.%(ext)s"
+        opts = {
+            "format": "bestaudio/best",
+            "outtmpl": str(tpl),
+            "quiet": True, "noplaylist": True,
+            "postprocessors": [{"key": "FFmpegExtractAudio",
+                                "preferredcodec": "wav"}],
+        }
+        try:
+            with yt_dlp.YoutubeDL(opts) as ydl:
+                ydl.extract_info(url, download=True)
+            for p in out_dir.glob("ref_*.wav"):
+                return p
+        except Exception as e:
+            log.debug("yt-dlp: %s", e)
+        return None
+
     def _generate_sync(self, account_id: str, topic: str,
                        trends: list[dict]) -> Optional[Path]:
         try:
+            # 1) лучший голос из трендов (если есть)
+            best_ref = self._best_audio_from_trends(trends)
+
             uid = hashlib.sha256(
                 f"{account_id}:{topic}:{time.time()}".encode()
             ).hexdigest()[:10]
@@ -100,7 +149,7 @@ class VideoGenerator:
             vo = run_dir / "voice.wav"
             voice_path = self.voice.synth(
                 full_text, vo, rate=random.randint(165, 185),
-                speed=random.uniform(0.92, 1.08))
+                speed=random.uniform(0.92, 1.08), ref=best_ref)
             if not voice_path:
                 log.error("[%s] voice synth failed", account_id)
                 return None
