@@ -1,5 +1,5 @@
 from __future__ import annotations
-import json, os, re, requests
+import json, os, re, subprocess, sys, time, requests
 from typing import Optional
 from core.logger import get_logger
 
@@ -10,16 +10,23 @@ SYSTEM_PROMPT = (
     "Отвечай строго JSON без пояснений."
 )
 
+OLLAMA_URL = "http://localhost:11434"
+
 
 class LLM:
     def __init__(self, cfg: Optional[dict] = None):
         cfg = cfg or {}
-        self.ollama_url = (cfg.get("ollama_url") or "http://localhost:11434").rstrip("/")
+        self.ollama_url = (cfg.get("ollama_url") or OLLAMA_URL).rstrip("/")
         self.model = cfg.get("model") or ""
         self.provider = None
+        self._last_check = 0
         self._detect()
 
-    def _detect(self):
+    def _detect(self, force: bool = False) -> bool:
+        now = time.time()
+        if not force and self.provider and now - self._last_check < 30:
+            return True
+        self._last_check = now
         try:
             r = requests.get(self.ollama_url + "/api/tags", timeout=2)
             if r.status_code == 200:
@@ -27,68 +34,102 @@ class LLM:
                 if models:
                     if self.model and self.model in models:
                         self.provider = ("ollama", self.ollama_url, self.model)
-                    else:
-                        for want in ("llama3.1", "llama3", "mistral", "qwen2.5", "phi3"):
-                            for m in models:
-                                if m.startswith(want):
-                                    self.provider = ("ollama", self.ollama_url, m)
-                                    break
-                            if self.provider:
-                                break
-                        if not self.provider:
-                            self.provider = ("ollama", self.ollama_url, models[0])
-                    log.info("[LLM] provider: ollama · %s", self.provider[2])
-                    return
+                        log.info("[LLM] provider: ollama · %s", self.model)
+                        return True
+                    for want in ("llama3.1", "llama3", "mistral", "qwen2.5", "phi3"):
+                        for m in models:
+                            if m.startswith(want):
+                                self.provider = ("ollama", self.ollama_url, m)
+                                log.info("[LLM] provider: ollama · %s", m)
+                                return True
+                    self.provider = ("ollama", self.ollama_url, models[0])
+                    log.info("[LLM] provider: ollama · %s", models[0])
+                    return True
         except Exception:
             pass
-        api_key = os.getenv("OPENAI_API_KEY")
-        base = os.getenv("OPENAI_BASE_URL") or "https://api.openai.com/v1"
-        model = os.getenv("OPENAI_MODEL") or "gpt-4o-mini"
-        if api_key:
-            self.provider = ("openai", base, model, api_key)
-            log.info("[LLM] provider: openai · %s", model)
-        else:
-            log.info("[LLM] provider: none (LLM недоступен)")
+        self.provider = None
+        return False
 
     def available(self) -> bool:
+        if self.provider is None:
+            self._detect()
         return self.provider is not None
 
+    def ensure_installed(self) -> bool:
+        if self._detect(force=True):
+            return True
+        log.info("[LLM] Ollama не найдена — ставлю через winget…")
+        try:
+            subprocess.run(
+                ["winget", "install", "-e", "--id", "Ollama.Ollama",
+                 "--accept-package-agreements",
+                 "--accept-source-agreements"],
+                capture_output=True, text=True, timeout=600)
+        except Exception as e:
+            log.warning("[LLM] winget install failed: %s", e)
+            return False
+        for _ in range(30):
+            try:
+                r = requests.get(self.ollama_url + "/api/tags", timeout=2)
+                if r.status_code == 200:
+                    return self._detect(force=True)
+            except Exception:
+                pass
+            time.sleep(2)
+        return False
+
+    def ensure_model(self) -> bool:
+        if not self.available():
+            return False
+        models = []
+        try:
+            r = requests.get(self.ollama_url + "/api/tags", timeout=2)
+            if r.status_code == 200:
+                models = [m.get("name") for m in (r.json().get("models") or [])]
+        except Exception:
+            pass
+        if self.provider and self.provider[2] in models:
+            return True
+        target = "llama3.1"
+        log.info("[LLM] скачиваю модель %s через ollama…", target)
+        try:
+            subprocess.Popen(
+                ["ollama", "run", target],
+                stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+                creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
+        except Exception as e:
+            log.warning("[LLM] ollama run failed: %s", e)
+            return False
+        for _ in range(60):
+            time.sleep(5)
+            try:
+                r = requests.get(self.ollama_url + "/api/tags", timeout=2)
+                if r.status_code == 200:
+                    models = [m.get("name") for m in (r.json().get("models") or [])]
+                    if any(m.startswith(target) for m in models):
+                        return self._detect(force=True)
+            except Exception:
+                pass
+        return False
+
     def ask(self, prompt: str, timeout: int = 60) -> Optional[str]:
-        if not self.provider:
+        if not self.available():
             return None
         try:
-            if self.provider[0] == "ollama":
-                _, url, model = self.provider
-                r = requests.post(url + "/api/chat", json={
-                    "model": model,
-                    "messages": [
-                        {"role": "system", "content": SYSTEM_PROMPT},
-                        {"role": "user", "content": prompt},
-                    ],
-                    "stream": False,
-                }, timeout=timeout)
-                if r.status_code != 200:
-                    log.warning("[LLM] ollama HTTP %s", r.status_code)
-                    return None
-                data = r.json()
-                return (data.get("message") or {}).get("content", "").strip()
-            else:
-                _, base, model, key = self.provider
-                r = requests.post(base.rstrip("/") + "/chat/completions", headers={
-                    "Authorization": f"Bearer {key}",
-                    "Content-Type": "application/json",
-                }, json={
-                    "model": model,
-                    "messages": [
-                        {"role": "system", "content": SYSTEM_PROMPT},
-                        {"role": "user", "content": prompt},
-                    ],
-                }, timeout=timeout)
-                if r.status_code != 200:
-                    log.warning("[LLM] openai HTTP %s", r.status_code)
-                    return None
-                data = r.json()
-                return ((data.get("choices") or [{}])[0].get("message") or {}).get("content", "").strip()
+            _, url, model = self.provider
+            r = requests.post(url + "/api/chat", json={
+                "model": model,
+                "messages": [
+                    {"role": "system", "content": SYSTEM_PROMPT},
+                    {"role": "user", "content": prompt},
+                ],
+                "stream": False,
+            }, timeout=timeout)
+            if r.status_code != 200:
+                log.warning("[LLM] ollama HTTP %s", r.status_code)
+                return None
+            data = r.json()
+            return (data.get("message") or {}).get("content", "").strip()
         except Exception as e:
             log.warning("[LLM] ask failed: %s", e)
             return None
