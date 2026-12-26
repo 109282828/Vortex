@@ -4,6 +4,7 @@ from pathlib import Path
 from typing import Optional
 from core.logger import get_logger
 from core.browser import BotBrowser
+from core.recovery import heal
 from core.stealth import (gauss_pause, human_click, human_move,
                           human_scroll, human_type, human_delay)
 from core.tiktok import schedule as sched
@@ -22,6 +23,7 @@ class TikTokBot:
         self.state = self._load_state()
         self._stop = False
         self._gen = None
+        self._where = f"tiktok:{account_id}"
 
     def _load_state(self) -> dict:
         if self.state_file.exists():
@@ -29,15 +31,9 @@ class TikTokBot:
                 return json.loads(self.state_file.read_text("utf-8"))
             except Exception:
                 pass
-        return {
-            "entered_at": time.time(),
-            "warmed": False,
-            "posted_today": 0,
-            "posted_date": "",
-            "trends": [],
-            "lessons": [],
-            "last_pub_ts": 0,
-        }
+        return {"entered_at": time.time(), "warmed": False,
+                "posted_today": 0, "posted_date": "", "trends": [],
+                "lessons": [], "last_pub_ts": 0}
 
     def _save_state(self) -> None:
         self.state_dir.mkdir(parents=True, exist_ok=True)
@@ -56,23 +52,52 @@ class TikTokBot:
         try:
             while not self._stop:
                 try:
+                    await self._recover()
                     await self._tick()
                 except Exception as e:
-                    log.error("[%s] tick error: %s", self.account_id, e)
-                    self.state["lessons"].append(
-                        {"ts": time.time(), "err": str(e)})
-                    self._save_state()
-                    await asyncio.sleep(random.uniform(5, 20))
+                    await self._handle_error(e)
         finally:
             await self.browser.close()
 
+    async def _recover(self) -> None:
+        """Применяет накопленные уроки перед тиком."""
+        hint = heal.suggest(self._where)
+        if hint == "reload_page":
+            try:
+                await self.browser.page.reload(
+                    wait_until="domcontentloaded", timeout=30000)
+                await asyncio.sleep(random.uniform(2, 4))
+            except Exception:
+                pass
+        elif hint == "reattach_stream":
+            await self._attach_stream()
+
+    async def _handle_error(self, e: Exception) -> None:
+        err = f"{type(e).__name__}: {e}"
+        log.error("[%s] tick error: %s", self.account_id, err)
+        self.state["lessons"].append({"ts": time.time(), "err": err[:200]})
+        self.state["lessons"] = self.state["lessons"][-50:]
+        self._save_state()
+        msg = str(e).lower()
+        if "target closed" in msg or "context" in msg:
+            heal.learn(self._where, err, "rebuild_context")
+            try:
+                await self.browser.close()
+                await self.browser.start()
+                await self._attach_stream()
+            except Exception as e2:
+                log.error("[%s] rebuild failed: %s", self.account_id, e2)
+        elif "timeout" in msg:
+            heal.learn(self._where, err, "longer_backoff")
+        else:
+            heal.learn(self._where, err, "reload_page")
+        await asyncio.sleep(random.uniform(5, 20))
+
     async def _attach_stream(self) -> None:
-        """Живой поток кадров в экранную сетку."""
         async def on_frame(b64: str) -> None:
             frame_bus.frame.emit(f"tiktok:{self.account_id}", b64)
         try:
             await self.browser.attach_screencast(on_frame)
-            log.info("[%s] screencast attached", self.account_id)
         except Exception as e:
             log.warning("[%s] screencast failed: %s", self.account_id, e)
 
@@ -176,16 +201,13 @@ class TikTokBot:
 
     async def _read_video_meta(self) -> Optional[dict]:
         try:
-            page = self.browser.page
-            return await page.evaluate("""() => {
+            return await self.browser.page.evaluate("""() => {
                 const v = document.querySelector('video');
                 if (!v) return null;
                 const t = document.querySelector('h3, [data-e2e="video-desc"]');
-                return {
-                    duration: v.duration || 0,
-                    src: (v.currentSrc || '').slice(0, 80),
-                    title: t ? t.innerText.slice(0, 120) : ''
-                };
+                return {duration: v.duration || 0,
+                        src: (v.currentSrc || '').slice(0, 80),
+                        title: t ? t.innerText.slice(0, 120) : ''};
             }""") or None
         except Exception:
             return None
@@ -199,7 +221,7 @@ class TikTokBot:
         if not sched.should_publish_now(self.state["posted_today"], self.cfg):
             return
         if self._gen is None:
-            log.warning("[%s] no generator attached", self.account_id)
+            log.warning("[%s] no generator", self.account_id)
             return
         topic = random.choice(self.cfg["topics"])
         video_path = await self._gen.generate(
@@ -242,6 +264,7 @@ class TikTokBot:
             await asyncio.sleep(random.uniform(5, 10))
             return True
         except Exception as e:
+            heal.learn(self._where, str(e), "reload_page")
             log.error("[%s] upload failed: %s", self.account_id, e)
             return False
 
