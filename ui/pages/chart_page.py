@@ -58,6 +58,7 @@ class AddTradingDialog(QDialog):
 
 class ChartPage(QWidget):
     account_added = pyqtSignal(dict)
+    account_removed = pyqtSignal(str)
 
     def __init__(self, store: TradingAccountStore, site_url: str):
         super().__init__()
@@ -175,4 +176,5 @@ class ChartPage(QWidget):
         ) != QMessageBox.StandardButton.Yes:
             return
         self.store.remove(account_id)
+        self.account_removed.emit(account_id)
         self._refresh()
