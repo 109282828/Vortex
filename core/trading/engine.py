@@ -4,6 +4,7 @@ from pathlib import Path
 from typing import Optional, Callable, Awaitable
 from core.logger import get_logger
 from core.browser import BotBrowser
+from core.recovery import heal
 from core.stealth import (gauss_pause, human_click, human_move,
                           human_scroll, human_type, human_delay)
 from ui.pages.screen_page import bus as frame_bus
@@ -24,6 +25,7 @@ class TradingBot:
         self.state = self._load_state()
         self._stop = False
         self._last_trade_ts = 0.0
+        self._where = f"trading:{account_id}"
 
     def _load_state(self) -> dict:
         if self.state_file.exists():
@@ -52,20 +54,50 @@ class TradingBot:
             await self._login_flow()
             while not self._stop:
                 try:
+                    await self._recover()
                     await self._trade_tick()
                 except Exception as e:
-                    log.error("[%s] trade tick: %s", self.account_id, e)
-                    self._learn("trade_tick", str(e), "retry after backoff")
-                    await asyncio.sleep(random.uniform(4, 12))
+                    await self._handle_error(e)
         finally:
             await self.browser.close()
+
+    async def _recover(self) -> None:
+        hint = heal.suggest(self._where)
+        if hint == "reload_page":
+            try:
+                await self.browser.page.reload(
+                    wait_until="domcontentloaded", timeout=30000)
+                await asyncio.sleep(random.uniform(2, 4))
+            except Exception:
+                pass
+        elif hint == "reattach_stream":
+            await self._attach_stream()
+
+    async def _handle_error(self, e: Exception) -> None:
+        err = f"{type(e).__name__}: {e}"
+        log.error("[%s] trade tick: %s", self.account_id, err)
+        self._learn("trade_tick", err, "recover_and_retry")
+        msg = str(e).lower()
+        if "target closed" in msg or "context" in msg:
+            heal.learn(self._where, err, "rebuild_context")
+            try:
+                await self.browser.close()
+                await self.browser.start()
+                await self._attach_stream()
+                await self._login_flow()
+            except Exception as e2:
+                log.error("[%s] rebuild failed: %s", self.account_id, e2)
+        elif "timeout" in msg:
+            heal.learn(self._where, err, "longer_backoff")
+        else:
+            heal.learn(self._where, err, "reload_page")
+        await asyncio.sleep(random.uniform(4, 12))
 
     async def _attach_stream(self) -> None:
         async def on_frame(b64: str) -> None:
             frame_bus.frame.emit(f"trading:{self.account_id}", b64)
         try:
             await self.browser.attach_screencast(on_frame)
-            log.info("[%s] screencast attached", self.account_id)
         except Exception as e:
             log.warning("[%s] screencast failed: %s", self.account_id, e)
 
