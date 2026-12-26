@@ -232,6 +232,14 @@ class TradingBot:
             return
         page = self.browser.page
         try:
+            opener = await self._find("topup_open", timeout=3500)
+            if not opener:
+                opener = await page.query_selector(
+                    'button:has-text("+"), [data-testid*="topup" i], '
+                    '[class*="topup" i] button, [class*="deposit" i]')
+            if opener:
+                await self._click_el(opener)
+                await asyncio.sleep(random.uniform(1.0, 2.2))
             amt = await self._find("amount_input", timeout=3500)
             if amt:
                 await amt.click()
@@ -242,8 +250,12 @@ class TradingBot:
                 btn = await self._find("topup_btn", timeout=3500)
                 if btn:
                     await self._click_el(btn)
-                    await asyncio.sleep(random.uniform(1.0, 2.5))
+                    await asyncio.sleep(random.uniform(1.2, 2.5))
                     log.info("[%s] demo topup", self.account_id)
+                else:
+                    self._learn("topup", "btn not found", "skip topup")
+            else:
+                self._learn("topup", "amount input not found", "skip topup")
         except Exception as e:
             self._learn("topup", str(e), "skip topup")
 
