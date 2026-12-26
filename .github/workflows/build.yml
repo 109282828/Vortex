@@ -48,6 +48,11 @@ jobs:
           --hidden-import sqlite3
           --hidden-import core.selfcheck
           --hidden-import core.planner
+          --hidden-import core.memory
+          --hidden-import core.analyst
+          --hidden-import core.strategist
+          --hidden-import core.learner
+          --hidden-import core.curiosity
           main.py
       - name: release
         uses: softprops/action-gh-release@v2
