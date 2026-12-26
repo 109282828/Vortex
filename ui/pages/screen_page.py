@@ -1,18 +1,22 @@
 from __future__ import annotations
 import base64
-from PyQt6.QtCore import (Qt, pyqtSignal, QObject, QSize, QTimer)
+from PyQt6.QtCore import (Qt, pyqtSignal, QObject, QTimer)
 from PyQt6.QtGui import QPixmap, QImage
-from PyQt6.QtWidgets import (QWidget, QVBoxLayout, QHBoxLayout, QLabel,
-                             QGridLayout, QScrollArea, QFrame, QPushButton,
-                             QStackedLayout, QSizePolicy)
+from PyQt6.QtWidgets import (QWidget, QVBoxLayout, QHBoxLayout,
+                             QLabel, QGridLayout, QScrollArea,
+                             QFrame, QPushButton, QStackedLayout,
+                             QSizePolicy)
 from ui import theme
 
 MAX_TILES = 40
 
+
 class FrameBus(QObject):
     frame = pyqtSignal(str, str)
 
+
 bus = FrameBus()
+
 
 class ScreenTile(QFrame):
     clicked = pyqtSignal(str)
@@ -39,20 +43,21 @@ class ScreenTile(QFrame):
             label = f"{label} · {engine.upper()}"
         badge = QLabel(label)
         badge.setStyleSheet(
-            f"font-size: 10px; font-weight: 800; letter-spacing: 1px; "
-            f"color: {theme.ACCENT};")
+            f"font-size: 10px; font-weight: 800; "
+            f"letter-spacing: 1px; color: {theme.ACCENT};")
         top.addWidget(badge)
         top.addStretch(1)
         name = QLabel(title)
-        name.setStyleSheet(f"font-size: 12px; color: {theme.MUTED};")
+        name.setStyleSheet(
+            f"font-size: 12px; color: {theme.MUTED};")
         top.addWidget(name)
         lay.addLayout(top)
 
         self.view = QLabel()
         self.view.setAlignment(Qt.AlignmentFlag.AlignCenter)
         self.view.setStyleSheet(
-            f"background: #000; border-radius: 10px; color: {theme.MUTED};"
-            "font-size: 12px;")
+            f"background: #000; border-radius: 10px; "
+            f"color: {theme.MUTED}; font-size: 12px;")
         self.view.setText("waiting for stream…")
         self.view.setMinimumSize(240, 160)
         lay.addWidget(self.view, 1)
@@ -74,8 +79,11 @@ class ScreenTile(QFrame):
     def _render(self) -> None:
         if not self._last:
             return
+        sz = self.view.size()
+        if sz.width() <= 0 or sz.height() <= 0:
+            return
         self.view.setPixmap(self._last.scaled(
-            self.view.size(), Qt.AspectRatioMode.KeepAspectRatio,
+            sz, Qt.AspectRatioMode.KeepAspectRatio,
             Qt.TransformationMode.SmoothTransformation))
 
     def resizeEvent(self, e):
@@ -87,6 +95,7 @@ class ScreenTile(QFrame):
             self.clicked.emit(self.bot_id)
         super().mousePressEvent(e)
 
+
 class ScreenPage(QWidget):
     def __init__(self):
         super().__init__()
@@ -94,7 +103,8 @@ class ScreenPage(QWidget):
         self._full_id: str | None = None
 
         self.stack = QStackedLayout(self)
-        self.stack.setStackingMode(QStackedLayout.StackingMode.StackOne)
+        self.stack.setStackingMode(
+            QStackedLayout.StackingMode.StackOne)
 
         grid_host = QWidget()
         gv = QVBoxLayout(grid_host)
@@ -113,8 +123,9 @@ class ScreenPage(QWidget):
 
         hint = QLabel(
             "Живая трансляция каждого бота — реальный поток кадров, "
-            "не скриншоты. Клик по окну — на весь экран. До 40 окон: "
-            "20 TikTok + 20 трейдинг. В бейдже — движок браузера.")
+            "не скриншоты. Клик по окну — на весь экран. До 40 "
+            "окон: 20 TikTok + 20 трейдинг. В бейдже — движок "
+            "браузера.")
         hint.setProperty("class", "sub")
         hint.setWordWrap(True)
         gv.addWidget(hint)
@@ -152,10 +163,13 @@ class ScreenPage(QWidget):
         fl.addLayout(fhead)
 
         self.full_view = QLabel()
-        self.full_view.setAlignment(Qt.AlignmentFlag.AlignCenter)
-        self.full_view.setStyleSheet("background: #000; border-radius: 14px;")
-        self.full_view.setSizePolicy(QSizePolicy.Policy.Expanding,
-                                     QSizePolicy.Policy.Expanding)
+        self.full_view.setAlignment(
+            Qt.AlignmentFlag.AlignCenter)
+        self.full_view.setStyleSheet(
+            "background: #000; border-radius: 14px;")
+        self.full_view.setSizePolicy(
+            QSizePolicy.Policy.Expanding,
+            QSizePolicy.Policy.Expanding)
         fl.addWidget(self.full_view, 1)
 
         self.stack.addWidget(self.full)
@@ -174,6 +188,8 @@ class ScreenPage(QWidget):
                 tile = self.tiles.pop(bid)
                 self.grid.removeWidget(tile)
                 tile.deleteLater()
+                if self._full_id == bid:
+                    self._exit_full()
 
         for i, (bid, meta) in enumerate(wanted.items()):
             if bid not in self.tiles:
@@ -184,7 +200,8 @@ class ScreenPage(QWidget):
                 self.tiles[bid] = tile
 
         for i, bid in enumerate(wanted.keys()):
-            self.grid.addWidget(self.tiles[bid], i // 4, i % 4)
+            self.grid.addWidget(self.tiles[bid],
+                                i // 4, i % 4)
 
         self.counter.setText(f"{len(self.tiles)} / {MAX_TILES}")
 
@@ -214,8 +231,13 @@ class ScreenPage(QWidget):
         if not self._full_id:
             return
         tile = self.tiles.get(self._full_id)
-        if tile and tile._last:
+        if not tile:
+            self._exit_full()
+            return
+        if tile._last:
+            sz = self.full_view.size()
+            if sz.width() <= 0 or sz.height() <= 0:
+                return
             self.full_view.setPixmap(tile._last.scaled(
-                self.full_view.size(),
-                Qt.AspectRatioMode.KeepAspectRatio,
+                sz, Qt.AspectRatioMode.KeepAspectRatio,
                 Qt.TransformationMode.SmoothTransformation))
