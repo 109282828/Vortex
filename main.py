@@ -4,6 +4,7 @@ from pathlib import Path
 
 os.environ.setdefault("QT_ENABLE_HIGHDPI_SCALING", "1")
 os.environ.setdefault("QT_SCALE_FACTOR_ROUNDING_POLICY", "PassThrough")
+os.environ.setdefault("PYTHONIOENCODING", "utf-8")
 
 from PyQt6.QtCore import QTimer, QObject, pyqtSignal
 from PyQt6.QtGui import QIcon
@@ -30,9 +31,15 @@ from core.browser_warmup import warm_all_threadsafe
 from core.selectors import SelectorRegistry
 
 log = get_logger("vortex.main")
+
 APP_DIR = cfg_store.app_dir()
-DATA_DIR = APP_DIR / "data"
-DATA_DIR.mkdir(parents=True, exist_ok=True)
+try:
+    DATA_DIR = APP_DIR / "data"
+    DATA_DIR.mkdir(parents=True, exist_ok=True)
+except Exception:
+    DATA_DIR = Path(os.environ.get(
+        "TEMP", str(Path.home()))) / "VortexBots" / "data"
+    DATA_DIR.mkdir(parents=True, exist_ok=True)
 
 
 class AsyncBridge(QObject):
@@ -99,10 +106,11 @@ class VortexApp:
         self.settings_page = SettingsPage()
         self.tiktok_page = TikTokPage(
             self.tt_store,
-            adder=TikTokAdder(self.tt_store, make_ask_code(self.loop)),
+            adder=TikTokAdder(self.tt_store,
+                              make_ask_code(self.loop)),
             loop=self.loop)
-        self.chart_page = ChartPage(self.tr_store,
-                                    self.cfg["trading"]["site"])
+        self.chart_page = ChartPage(
+            self.tr_store, self.cfg["trading"]["site"])
         self.screen_page = ScreenPage()
 
         self.shell.register_page("main", self.main_page)
@@ -179,9 +187,10 @@ class VortexApp:
 
         for acc in self.tt_store.accounts:
             engine = pick_engine(f"tiktok:{acc['id']}")
-            browser = BotBrowser(acc["id"], headless=False, engine=engine)
-            bot = TikTokBot(acc["id"], self.cfg["tiktok"], browser,
-                            DATA_DIR, ask_code=ask,
+            browser = BotBrowser(acc["id"], headless=False,
+                                 engine=engine)
+            bot = TikTokBot(acc["id"], self.cfg["tiktok"],
+                            browser, DATA_DIR, ask_code=ask,
                             selectors=self.selectors)
             bot._gen = self.generator
             task = BotTask(f"tiktok:{acc['id']}", "tiktok",
@@ -191,11 +200,13 @@ class VortexApp:
 
         for acc in self.tr_store.accounts:
             engine = pick_engine(f"trading:{acc['id']}")
-            browser = BotBrowser(acc["id"], headless=False, engine=engine)
+            browser = BotBrowser(acc["id"], headless=False,
+                                 engine=engine)
             creds = {"email": acc["email"],
                      "password": acc.get("password", "")}
-            bot = TradingBot(acc["id"], self.cfg["trading"], browser,
-                             DATA_DIR, creds, ask_code=ask,
+            bot = TradingBot(acc["id"], self.cfg["trading"],
+                             browser, DATA_DIR, creds,
+                             ask_code=ask,
                              selectors=self.selectors)
             task = BotTask(f"trading:{acc['id']}", "trading",
                            self._asyncio_runner(bot))
@@ -218,11 +229,13 @@ class VortexApp:
 
     def _asyncio_runner(self, bot):
         def runner():
-            fut = asyncio.run_coroutine_threadsafe(bot.run(), self.loop)
+            fut = asyncio.run_coroutine_threadsafe(bot.run(),
+                                                   self.loop)
             try:
                 fut.result()
             except Exception as e:
-                log.error("bot %s failed: %s", type(bot).__name__, e)
+                log.error("bot %s failed: %s",
+                          type(bot).__name__, e)
                 raise
         return runner
 
@@ -253,7 +266,8 @@ class VortexApp:
         if not bots:
             self.shell.set_status("idle · no bots")
         else:
-            self.shell.set_status(f"{alive}/{len(bots)} bots alive")
+            self.shell.set_status(
+                f"{alive}/{len(bots)} bots alive")
 
     def shutdown(self) -> None:
         log.info("shutdown requested")
@@ -269,6 +283,11 @@ class VortexApp:
 
 
 def main() -> int:
+    try:
+        os.makedirs(str(APP_DIR), exist_ok=True)
+    except Exception:
+        pass
+
     app = QApplication(sys.argv)
     app.setApplicationName("VortexBots")
     app.setApplicationDisplayName("Vortex")
@@ -292,8 +311,8 @@ def main() -> int:
         if not fut.done():
             fut.set_result(code)
     bridge.code_requested.connect(
-        lambda p, f: QTimer.singleShot(0,
-                                       lambda: _handle_code(p, f)))
+        lambda p, f: QTimer.singleShot(
+            0, lambda: _handle_code(p, f)))
 
     return app.exec()
 
