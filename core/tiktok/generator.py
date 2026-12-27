@@ -61,6 +61,28 @@ def _wrap(draw, text, font, max_w):
     return lines
 
 
+def _hook_clip(text: str, duration: float,
+               topic: str) -> ImageClip:
+    """Хук-карточка: крупный вопрос/обещание, яркий акцент."""
+    base = _gradient_bg(0.4, accent=(255, 80, 200), accent2=(120, 40, 255))
+    d = ImageDraw.Draw(base)
+    big = _font(110)
+    sm = _font(56)
+    lines = _wrap(d, text.upper(), big, W - 140)
+    y0 = (H - len(lines) * 130) // 2 - 160
+    for i, ln in enumerate(lines):
+        tw = d.textlength(ln, font=big)
+        x, y = (W - tw) / 2, y0 + i * 130
+        d.text((x + 6, y + 6), ln, font=big, fill=(0, 0, 0))
+        d.text((x, y), ln, font=big, fill=(255, 255, 255))
+    sub = f"#{topic}"
+    tw = d.textlength(sub, font=sm)
+    d.text(((W - tw) / 2, y0 + len(lines) * 130 + 40), sub,
+           font=sm, fill=(255, 230, 250))
+    base = base.filter(ImageFilter.GaussianBlur(0.3))
+    return ImageClip(base).set_duration(max(2.5, duration))
+
+
 def _scene_clip(text: str, duration: float, idx: int,
                 topic: str) -> ImageClip:
     base = _gradient_bg(idx * 0.6)
@@ -94,13 +116,17 @@ class VideoGenerator:
         return await asyncio.to_thread(self._generate_sync,
                                        account_id, topic, trends)
 
-    def _best_audio_from_trends(self,
-                                trends: list[dict]) -> Optional[Path]:
+    def _top_audio_from_trends(self,
+                               trends: list[dict]) -> list[Path]:
+        """Топ-3 аудио из трендов (по лайкам/длительности)."""
         if not trends:
-            return None
-        best = sorted(trends, key=lambda t: (t.get("likes", 0),
-                                             t.get("duration", 0) or 0),
-                      reverse=True)[:5]
+            return []
+        best = sorted(
+            trends,
+            key=lambda t: (int(t.get("likes", 0)),
+                           float(t.get("duration", 0) or 0)),
+            reverse=True)[:6]
+        refs: list[Path] = []
         for t in best:
             url = (t.get("src") or t.get("url") or "").strip()
             if not url or url.startswith("blob:"):
@@ -110,10 +136,12 @@ class VideoGenerator:
                 if audio:
                     ref = self.voice.add_reference(audio, tag="trend")
                     if ref:
-                        return ref
+                        refs.append(ref)
+                        if len(refs) >= 3:
+                            break
             except Exception:
                 continue
-        return None
+        return refs
 
     def _download_audio(self, url: str) -> Optional[Path]:
         try:
@@ -148,7 +176,9 @@ class VideoGenerator:
         post = None
         final = None
         try:
-            best_ref = self._best_audio_from_trends(trends)
+            refs = self._top_audio_from_trends(trends)
+            best_ref = random.choice(refs) if refs else None
+
             uid = hashlib.sha256(
                 f"{account_id}:{topic}:{time.time()}".encode()
             ).hexdigest()[:10]
@@ -160,6 +190,9 @@ class VideoGenerator:
             if not beats:
                 log.error("[%s] no beats for video", account_id)
                 return None
+
+            hook = beats[0]
+            body = beats[1:] if len(beats) > 1 else [beats[0]]
             full_text = " ".join(beats)
 
             vo = run_dir / "voice.wav"
@@ -176,10 +209,15 @@ class VideoGenerator:
             vo_clip = AudioFileClip(str(voice_path))
             total_dur = max(6.0, vo_clip.duration or 6.0)
 
-            per = max(0.5, total_dur / max(1, len(beats)))
-            scene_clips = [_scene_clip(b, per, i, topic)
-                           for i, b in enumerate(beats)]
-            main = concatenate_videoclips(scene_clips, method="compose")
+            hook_dur = min(4.5, max(2.5, total_dur * 0.28))
+            body_dur = max(0.5, total_dur - hook_dur)
+            per = body_dur / max(1, len(body))
+
+            hook_clip = _hook_clip(hook, hook_dur, topic)
+            body_clips = [_scene_clip(b, per, i, topic)
+                          for i, b in enumerate(body)]
+            main = concatenate_videoclips(
+                [hook_clip] + body_clips, method="compose")
             main = main.set_duration(total_dur).set_audio(vo_clip)
 
             banner_mp4 = run_dir / "banner.mp4"
@@ -188,7 +226,7 @@ class VideoGenerator:
             if banner_mp4.exists():
                 banner_clip = VideoFileClip(str(banner_mp4)).resize((W, H))
 
-            mid = total_dur / 2
+            mid = total_dur * 0.7
             pre = main.subclip(0, mid).without_audio().set_audio(
                 vo_clip.subclip(0, mid))
             rest_start = min(mid, vo_clip.duration or total_dur)
