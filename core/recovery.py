@@ -21,14 +21,12 @@ class Healing:
                     item["fix"] = fix
                     item["ts"] = time.time()
                     return
-            self.lessons.append({
-                "key": key, "where": where, "fix": fix,
-                "count": 1, "ts": time.time()})
+            self.lessons.append({"key": key, "where": where, "fix": fix,
+                                 "count": 1, "ts": time.time()})
             self.lessons = self.lessons[-300:]
         log.info("lesson stored: %s -> %s", key, fix)
 
-    def suggest(self, where: str,
-                error: str = "") -> str | None:
+    def suggest(self, where: str, error: str = "") -> str | None:
         key = (where, (error or "").split(":")[0][:60])
         with self._lock:
             for item in reversed(self.lessons):
@@ -67,18 +65,13 @@ class Retry:
                     last = e
                     fix = heal.suggest(self.where, str(e))
                     if fix is None:
-                        fix = f"retry attempt {attempt} " \
-                              f"with backoff"
+                        fix = f"retry attempt {attempt} with backoff"
                         heal.learn(self.where, str(e), fix)
-                    log.warning(
-                        "retry %s (%s) %d/%d: %s",
-                        fn.__name__, self.where, attempt,
-                        self.tries, e)
+                    log.warning("retry %s (%s) %d/%d: %s",
+                                fn.__name__, self.where, attempt, self.tries, e)
                     if attempt == self.tries:
                         break
-                    time.sleep(
-                        delay + random.uniform(0,
-                                               delay * 0.25))
+                    time.sleep(delay + random.uniform(0, delay * 0.25))
                     delay = min(self.cap, delay * 2)
             log.error("give up %s: %s", fn.__name__, last)
             raise last
@@ -87,35 +80,28 @@ class Retry:
 
 class Supervised(threading.Thread):
     def __init__(self, name: str, target: Callable, args=(),
-                 kwargs=None, backoff=(3, 15),
-                 max_restarts: int = 200):
+                 kwargs=None, backoff=(3, 15), max_restarts: int = 200):
         super().__init__(name=name, daemon=True)
         self._target = target
         self._args = args
         self._kwargs = kwargs or {}
         self._backoff = backoff
         self._max_restarts = max_restarts
-        self._stop = threading.Event()
+        self._stop_event = threading.Event()
         self._restarts = 0
         self._last_error: str | None = None
         self._alive_tick = time.time()
 
     def stop(self) -> None:
-        self._stop.set()
+        self._stop_event.set()
 
     def health(self) -> dict:
-        return {
-            "name": self.name,
-            "alive": self.is_alive(),
-            "restarts": self._restarts,
-            "last_error": self._last_error,
-            "idle_for_s": round(
-                time.time() - self._alive_tick, 1),
-        }
+        return {"name": self.name, "alive": self.is_alive(),
+                "restarts": self._restarts, "last_error": self._last_error,
+                "idle_for_s": round(time.time() - self._alive_tick, 1)}
 
     def run(self) -> None:
-        while not self._stop.is_set() and \
-                self._restarts < self._max_restarts:
+        while not self._stop_event.is_set() and self._restarts < self._max_restarts:
             try:
                 self._alive_tick = time.time()
                 self._target(*self._args, **self._kwargs)
@@ -124,15 +110,13 @@ class Supervised(threading.Thread):
                 self._last_error = f"{type(e).__name__}: {e}"
                 heal.learn(self.name, self._last_error,
                            "auto-restart with backoff")
-                log.error("[%s] crashed (%d): %s\n%s",
-                          self.name, self._restarts,
-                          self._last_error,
+                log.error("[%s] crashed (%d): %s\n%s", self.name,
+                          self._restarts, self._last_error,
                           traceback.format_exc(limit=4))
                 lo, hi = self._backoff
-                wait = random.uniform(lo, hi) * min(
-                    4, 1 + self._restarts * 0.3)
-                if self._stop.wait(wait):
+                wait = random.uniform(lo, hi) * min(4, 1 + self._restarts * 0.3)
+                if self._stop_event.wait(wait):
                     break
             else:
-                if self._stop.wait(1.0):
+                if self._stop_event.wait(1.0):
                     break
