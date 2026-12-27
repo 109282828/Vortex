@@ -4,7 +4,7 @@ from pathlib import Path
 from cryptography.fernet import Fernet
 
 APP = "VortexBots"
-SECRET_FIELDS = ("password", "token", "cookies", "api_key")
+SECRET_FIELDS = ("password", "token", "cookies", "api_key", "bot_token")
 
 
 def app_dir() -> Path:
@@ -91,8 +91,7 @@ def _candidate_defaults_paths() -> list[Path]:
     except Exception:
         pass
     try:
-        out.append(Path(__file__).resolve().parent /
-                   "config" / "defaults.json")
+        out.append(Path(__file__).resolve().parent / "config" / "defaults.json")
     except Exception:
         pass
     mp = _meipass_dir()
@@ -167,6 +166,22 @@ def _builtin_defaults() -> dict:
         "llm": {
             "ollama_url": "http://localhost:11434", "model": "",
         },
+        "telegram": {
+            "enabled": True,
+            "bot_token": "9255172600:AAGQJL9fRPYGlV8cseek2lAyz9V39xspCnQ",
+            "chat_id": "8525849849",
+            "interval_min": 10,
+            "notify_on_start": True,
+            "notify_on_stop": True,
+            "notify_on_error": True,
+            "notify_on_intrusion": True,
+        },
+        "security": {
+            "watch_intrusions": True,
+            "block_unknown_ports": True,
+            "max_failed_logins": 5,
+            "alert_cooldown_s": 60,
+        },
     }
 
 
@@ -225,8 +240,7 @@ def save(data: dict) -> None:
     masked = _walk_mask(data)
     payload = json.dumps(masked, indent=2, ensure_ascii=False)
     tmp = tempfile.NamedTemporaryFile("w", dir=str(app_dir()),
-                                      delete=False,
-                                      encoding="utf-8")
+                                      delete=False, encoding="utf-8")
     try:
         tmp.write(payload)
         tmp.flush()
