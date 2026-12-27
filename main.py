@@ -30,6 +30,7 @@ from core.analytics import analytics
 from core.agent import agent as vortex_agent
 from core.security import guard
 from core.notify.telegram import get_notifier
+from core.runtime_keeper import get_keeper
 from ui.pages.screen_page import bus as frame_bus
 
 log = get_logger("vortex.main")
@@ -133,6 +134,7 @@ class VortexApp:
         self.bridge.agentRunRequested.connect(self._agent_run)
         self.bridge.agentStopRequested.connect(self._agent_stop)
         self.bridge.analyticsExportRequested.connect(self._analytics_export)
+        self.bridge.telegramTestRequested.connect(self._telegram_test)
 
         frame_bus.frame.connect(
             lambda bid, b64: self.bridge.frameReady.emit(bid, b64))
@@ -152,6 +154,11 @@ class VortexApp:
         self._timer.timeout.connect(self._tick_ui)
         self._timer.start(1000)
 
+        self.keeper = get_keeper()
+        self.keeper.heartbeat_fn = lambda: self._last_kpi_ts
+        self.keeper.alert_fn = self._keeper_alert
+        self.keeper.start(20.0, prevent_sleep=True)
+
         self.shell.show()
         log.info("vortex started, data=%s", DATA_DIR)
 
@@ -169,10 +176,27 @@ class VortexApp:
 
         self._run_bootstrap_async()
 
-    # ---------- номера ботов ----------
+    def _keeper_alert(self, kind: str, text: str) -> None:
+        try:
+            self.notifier.alert(kind, text)
+        except Exception:
+            pass
+
+    def _telegram_test(self) -> None:
+        try:
+            self.notifier.configure(self.cfg)
+            if not self.notifier.enabled:
+                self.shell.set_status("telegram disabled")
+                return
+            ok = self.notifier.send(
+                "✅ <b>Vortex Watch</b>\nТестовое сообщение — "
+                "уведомления работают.")
+            self.shell.set_status("telegram test sent" if ok else "telegram failed")
+        except Exception as e:
+            log.warning("telegram test: %s", e)
+            self.shell.set_status("telegram error")
 
     def _assign_numbers(self) -> None:
-        """Проставляет номера T1..T20 / B1..B20 аккаунтам, у которых нет number."""
         try:
             used_t = {int(a.get("number", 0)) for a in self.tt_store.accounts
                       if str(a.get("number", "")).isdigit()}
@@ -288,7 +312,7 @@ class VortexApp:
                 self._rebuild_bots()
                 self.shell.set_status(f"tiktok added: {acc['id']}")
                 self.notifier.send_async(
-                    f"➕ TikTok аккаунт добавлен: {acc.get('number', '?')}")
+                    f"➕ TikTok аккаунт добавлен: T{acc.get('number', '?')}")
             except Exception as e:
                 log.error("add tiktok: %s", e)
                 self.shell.set_status(f"tiktok error: {e}")
@@ -303,7 +327,7 @@ class VortexApp:
             self._rebuild_bots()
             self.shell.set_status(f"trading added: {acc['id']}")
             self.notifier.send_async(
-                f"➕ BinoDex аккаунт добавлен: {acc.get('number', '?')}")
+                f"➕ BinoDex аккаунт добавлен: B{acc.get('number', '?')}")
         except Exception as e:
             log.error("add trading: %s", e)
             self.shell.set_status(f"trading error: {e}")
@@ -460,6 +484,8 @@ class VortexApp:
 
     def _tick_ui(self) -> None:
         try:
+            if getattr(self, "keeper", None):
+                self.keeper.heartbeat()
             self._send_bots()
             self._send_kpis()
             self._send_modules()
@@ -507,6 +533,11 @@ class VortexApp:
             pass
         try:
             guard.stop_monitor()
+        except Exception:
+            pass
+        try:
+            if getattr(self, "keeper", None):
+                self.keeper.stop()
         except Exception:
             pass
         try:
