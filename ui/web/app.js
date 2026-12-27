@@ -91,6 +91,25 @@ function buildNav() {
 let scene, camera, renderer, clock;
 let bots = {}, botMeshes = [], raycaster, mouse;
 
+function makeLabelSprite(text, color) {
+  const canvas = document.createElement("canvas");
+  canvas.width = 256;
+  canvas.height = 64;
+  const ctx = canvas.getContext("2d");
+  ctx.fillStyle = "rgba(0,0,0,0.35)";
+  ctx.fillRect(0, 0, canvas.width, canvas.height);
+  ctx.font = "bold 40px Segoe UI, Arial";
+  ctx.fillStyle = color;
+  ctx.textAlign = "center";
+  ctx.textBaseline = "middle";
+  ctx.fillText(text, canvas.width / 2, canvas.height / 2);
+  const tex = new THREE.CanvasTexture(canvas);
+  const mat = new THREE.SpriteMaterial({ map: tex, transparent: true, depthWrite: false });
+  const sprite = new THREE.Sprite(mat);
+  sprite.scale.set(1.6, 0.4, 1);
+  return sprite;
+}
+
 function initThree() {
   const canvas = document.getElementById("scene");
   if (!canvas || typeof THREE === "undefined") return;
@@ -120,16 +139,26 @@ function initThree() {
   animate();
 }
 
-function makeBotMesh(kind) {
+function makeBotMesh(kind, label) {
   const color = kind === "tiktok" ? 0xa855f7 : 0x7a3cff;
   const geo = new THREE.BoxGeometry(1.1, 1.1, 1.1);
   const mat = new THREE.MeshStandardMaterial({
     color, emissive: color, emissiveIntensity: 0.55,
     metalness: 0.6, roughness: 0.25
   });
+  const group = new THREE.Group();
   const mesh = new THREE.Mesh(geo, mat);
-  mesh.userData = { kind };
-  return mesh;
+  group.add(mesh);
+  if (label) {
+    const sprite = makeLabelSprite(label, "#f2eaff");
+    sprite.position.set(0, 1.0, 0);
+    group.add(sprite);
+    group.userData.sprite = sprite;
+  }
+  group.userData.kind = kind;
+  group.userData.label = label || "";
+  group.userData.mesh = mesh;
+  return group;
 }
 
 function layoutBots() {
@@ -151,8 +180,9 @@ function onBotsChanged(json) {
   const seen = new Set();
   list.forEach(item => {
     const id = item.id; seen.add(id);
+    const label = item.title || id.split(":").pop();
     if (!bots[id]) {
-      const mesh = makeBotMesh(item.kind);
+      const mesh = makeBotMesh(item.kind, label);
       scene.add(mesh);
       bots[id] = { id, kind: item.kind, engine: item.engine || "", mesh, alive: true };
       botMeshes.push(mesh);
@@ -172,8 +202,9 @@ function animate() {
   const t = clock.getElapsedTime();
   Object.values(bots).forEach((b, idx) => {
     if (!b.mesh) return;
+    const base = b.mesh.userData.mesh || b.mesh;
     const pulse = b.alive ? 0.5 + 0.5 * Math.sin(t * 2.2 + idx) : 0.1;
-    b.mesh.material.emissiveIntensity = 0.25 + pulse * 0.6;
+    if (base.material) base.material.emissiveIntensity = 0.25 + pulse * 0.6;
     b.mesh.position.y = Math.sin(t * 1.4 + idx) * 0.15;
     b.mesh.rotation.y += 0.004;
   });
@@ -185,9 +216,13 @@ function onSceneClick(e) {
   mouse.x = ((e.clientX - rect.left) / rect.width) * 2 - 1;
   mouse.y = -((e.clientY - rect.top) / rect.height) * 2 + 1;
   raycaster.setFromCamera(mouse, camera);
-  const hits = raycaster.intersectObjects(botMeshes, false);
+  const hits = raycaster.intersectObjects(botMeshes, true);
   if (hits.length) {
-    const id = Object.keys(bots).find(k => bots[k].mesh === hits[0].object);
+    let obj = hits[0].object;
+    while (obj && !bots[Object.keys(bots).find(k => bots[k].mesh === obj)]) {
+      obj = obj.parent;
+    }
+    const id = Object.keys(bots).find(k => bots[k].mesh === obj);
     if (id && bridge) bridge.logLine.emit("bot " + id + " focused");
   }
 }
@@ -396,12 +431,13 @@ function onAccounts(json) {
 function onFrame(botId, b64) {
   const grid = document.getElementById("screen-grid");
   if (!grid) return;
-  let tile = grid.querySelector(`[data-bot="${botId}"]`);
+  const bid = String(botId);
+  let tile = grid.querySelector(`[data-bot="${bid}"]`);
   if (!tile) {
     tile = document.createElement("div");
     tile.className = "screen-tile appear";
-    tile.dataset.bot = botId;
-    tile.innerHTML = `<img alt="${botId}" />`;
+    tile.dataset.bot = bid;
+    tile.innerHTML = `<div class="screen-label">${bid}</div><img alt="${bid}" />`;
     grid.appendChild(tile);
   }
   const img = tile.querySelector("img");
