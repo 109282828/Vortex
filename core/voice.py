@@ -7,8 +7,7 @@ from core.recovery import heal
 
 log = get_logger("vortex.voice")
 
-VOICE_DIR = Path(os.environ.get(
-    "APPDATA", str(Path.home()))) / "VortexBots" / "voices"
+VOICE_DIR = Path(os.environ.get("APPDATA", str(Path.home()))) / "VortexBots" / "voices"
 VOICE_DIR.mkdir(parents=True, exist_ok=True)
 REFS_DIR = VOICE_DIR / "refs"
 REFS_DIR.mkdir(parents=True, exist_ok=True)
@@ -23,8 +22,9 @@ except Exception:
 
 
 class VoiceEngine:
-    def __init__(self, language: str = "ru"):
+    def __init__(self, language: str = "ru", cfg: Optional[dict] = None):
         self.language = language
+        self.cfg = cfg or {}
         self._xtts = None
         self._sapi = None
         self._mode = "none"
@@ -33,8 +33,9 @@ class VoiceEngine:
         self._init()
 
     def _init(self) -> None:
+        use_xtts = bool(self.cfg.get("use_xtts", True))
         self._refs = self._find_refs()
-        if XTTS_AVAILABLE and self._refs:
+        if use_xtts and XTTS_AVAILABLE and self._refs:
             if self._try_xtts():
                 return
         self._init_sapi()
@@ -52,10 +53,14 @@ class VoiceEngine:
             return False
 
     def _find_refs(self) -> list[Path]:
+        speaker = (self.cfg.get("speaker_wav") or "").strip()
+        if speaker:
+            p = Path(speaker)
+            if p.exists() and p.is_file():
+                return [p]
         refs = []
         for p in REFS_DIR.rglob("*"):
-            if p.is_file() and p.suffix.lower() in (
-                    ".wav", ".mp3", ".ogg", ".m4a"):
+            if p.is_file() and p.suffix.lower() in (".wav", ".mp3", ".ogg", ".m4a"):
                 try:
                     if p.stat().st_size > 0:
                         refs.append(p)
@@ -81,8 +86,7 @@ class VoiceEngine:
             self._xtts_failed = True
             return False
 
-    def add_reference(self, audio_path: str | Path,
-                      tag: str = "default") -> Optional[Path]:
+    def add_reference(self, audio_path: str | Path, tag: str = "default") -> Optional[Path]:
         src = Path(audio_path)
         if not src.exists():
             return None
@@ -111,10 +115,10 @@ class VoiceEngine:
         return random.choice(self._refs)
 
     def synth(self, text: str, out_wav: Path, rate: int = 175,
-              speed: float = 1.0,
-              ref: Optional[Path] = None) -> Optional[Path]:
+              speed: float = 1.0, ref: Optional[Path] = None) -> Optional[Path]:
         out_wav.parent.mkdir(parents=True, exist_ok=True)
-        if XTTS_AVAILABLE and not self._xtts_failed:
+        use_xtts = bool(self.cfg.get("use_xtts", True))
+        if use_xtts and XTTS_AVAILABLE and not self._xtts_failed:
             ref = ref or self.pick_reference()
             if ref and self._try_xtts():
                 try:
@@ -164,8 +168,10 @@ class VoiceEngine:
 _engine: Optional[VoiceEngine] = None
 
 
-def get_voice(language: str = "ru") -> VoiceEngine:
+def get_voice(language: str = "ru", cfg: Optional[dict] = None) -> VoiceEngine:
     global _engine
     if _engine is None:
-        _engine = VoiceEngine(language=language)
+        _engine = VoiceEngine(language=language, cfg=cfg or {})
+    elif cfg is not None:
+        _engine.cfg = cfg or {}
     return _engine
