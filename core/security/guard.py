@@ -1,5 +1,5 @@
 from __future__ import annotations
-import json, os, re, shutil, socket, threading, time
+import os, re, shutil, threading, time
 from pathlib import Path
 from typing import Optional
 from core.logger import get_logger, LOG_FILE
@@ -13,22 +13,27 @@ _SECRET_LINE = re.compile(
 
 
 class SecurityGuard:
-    """Фильтр кодов в логах, бэкапы, подтверждения, защита от
-    несанкционированных подключений и взлома."""
-
     def __init__(self):
         self.data_dir = app_dir() / "data"
         self.backups = self.data_dir / "backups"
         self._lock = threading.RLock()
-        self._last_scan = 0.0
         self._failed_logins: dict[str, list[float]] = {}
-        self._known_ports = set()
+        self._known_ports: set[int] = set()
         self._alert_cooldown = 60.0
         self._monitor_thread: Optional[threading.Thread] = None
         self._stop = threading.Event()
         self._scan_interval = 15.0
+        self._cfg: dict = {}
 
-    # ---------- фильтр кодов в логах ----------
+    def configure(self, cfg: dict) -> None:
+        sec = (cfg or {}).get("security") or {}
+        self._cfg = sec
+        try:
+            self._alert_cooldown = float(sec.get("alert_cooldown_s", 60.0) or 60.0)
+        except Exception:
+            self._alert_cooldown = 60.0
+
+    # ---------- sanitize ----------
 
     def sanitize_log_file(self) -> int:
         try:
@@ -38,14 +43,17 @@ class SecurityGuard:
             changed = 0
             out = []
             for line in lines:
-                new = _SECRET_LINE.sub(
-                    lambda m: m.group(1) + ": ***", line)
+                new = _SECRET_LINE.sub(lambda m: m.group(1) + ": ***", line)
                 if new != line:
                     changed += 1
                 out.append(new)
             if changed:
                 tmp = LOG_FILE.with_suffix(".tmp")
                 tmp.write_text("\n".join(out) + "\n", "utf-8")
+                try:
+                    LOG_FILE.unlink()
+                except Exception:
+                    pass
                 tmp.replace(LOG_FILE)
                 log.info("security: masked %d lines in log", changed)
             return changed
@@ -53,7 +61,7 @@ class SecurityGuard:
             log.warning("sanitize_log_file: %s", e)
             return 0
 
-    # ---------- бэкапы ----------
+    # ---------- backups ----------
 
     def backup(self, tag: str = "") -> Optional[Path]:
         try:
@@ -98,7 +106,7 @@ class SecurityGuard:
         except Exception:
             pass
 
-    # ---------- подтверждение опасных действий ----------
+    # ---------- dangerous ----------
 
     def is_dangerous(self, action: str) -> bool:
         a = (action or "").lower()
@@ -108,7 +116,7 @@ class SecurityGuard:
             "вывод", "password", "пароль",
             "login", "вход", "credentials"))
 
-    # ---------- защита: алерты ----------
+    # ---------- alerts ----------
 
     def _alert(self, kind: str, text: str) -> None:
         try:
@@ -118,76 +126,88 @@ class SecurityGuard:
         except Exception as e:
             log.warning("alert: %s", e)
 
-    # ---------- мониторинг портов/подключений ----------
+    def _cfg_flag(self, key: str, default: bool = True) -> bool:
+        if key in self._cfg:
+            return bool(self._cfg.get(key))
+        return default
 
-    def _scan_connections(self) -> list[dict]:
-        """Возвращает список подозрительных входящих подключений к
-        процессу по локальным портам."""
-        out: list[dict] = []
+    # ---------- network monitoring ----------
+
+    def _iter_connections(self):
         try:
             import psutil
         except Exception:
-            return out
+            return []
         try:
             try:
                 proc = psutil.Process(os.getpid())
             except Exception:
-                return out
-            conns = proc.net_connections(kind="inet")
-            for c in conns:
-                if c.status == "LISTEN":
-                    try:
-                        self._known_ports.add(int(c.laddr.port))
-                    except Exception:
-                        pass
-                    continue
-                try:
-                    raddr = c.raddr
-                    lport = c.laddr.port if c.laddr else 0
-                    rport = raddr.port if raddr else 0
-                    rip = raddr.ip if raddr else ""
-                except Exception:
-                    continue
-                if not rip or rip in ("127.0.0.1", "::1", ""):
-                    continue
-                out.append({"lport": int(lport), "rip": str(rip),
-                            "rport": int(rport), "status": str(c.status)})
-        except Exception as e:
-            log.debug("scan_connections: %s", e)
-        return out
+                return []
+            return proc.net_connections(kind="inet") or []
+        except Exception:
+            return []
 
     def _scan_listeners(self) -> list[int]:
         ports: list[int] = []
-        try:
-            import psutil
-            proc = psutil.Process(os.getpid())
-            for c in proc.net_connections(kind="inet"):
+        for c in self._iter_connections():
+            try:
                 if c.status == "LISTEN" and c.laddr:
                     ports.append(int(c.laddr.port))
-        except Exception:
-            pass
+            except Exception:
+                continue
         return ports
 
+    def _scan_inbound(self) -> list[dict]:
+        """Только ВХОДЯЩИЕ (без локального адреса): чужие соединения к
+        нашим LISTEN-портам."""
+        out: list[dict] = []
+        listeners = set(self._scan_listeners())
+        if not listeners:
+            return out
+        for c in self._iter_connections():
+            try:
+                if c.status == "LISTEN":
+                    continue
+                laddr = c.laddr
+                raddr = c.raddr
+                if not laddr or not raddr:
+                    continue
+                lport = int(laddr.port)
+                if lport not in listeners:
+                    continue
+                rip = str(raddr.ip)
+                if not rip or rip in ("127.0.0.1", "::1", "0.0.0.0", "::", ""):
+                    continue
+                out.append({"lport": lport, "rip": rip,
+                            "rport": int(raddr.port), "status": str(c.status)})
+            except Exception:
+                continue
+        return out
+
     def check_intrusions(self) -> None:
-        """Проверка подозрительных подключений. Вызывать периодически."""
         try:
-            bad = self._scan_connections()
-            if bad:
-                sample = ", ".join(
-                    f"{c['rip']}:{c['rport']}->{c['lport']}"
-                    for c in bad[:5])
-                log.warning("security: unexpected inbound: %s", sample)
-                self._alert(
-                    "intrusion",
-                    f"Подозрительные входящие подключения:\n{sample}\n"
-                    f"Всего: {len(bad)}")
-            listeners = self._scan_listeners()
-            unknown = [p for p in listeners if p not in self._known_ports]
-            if unknown and len(listeners) > 2:
-                log.warning("security: unexpected listeners: %s", unknown)
-                self._alert(
-                    "ports",
-                    f"Открыты новые порты: {unknown}")
+            if self._cfg_flag("watch_intrusions", True):
+                bad = self._scan_inbound()
+                if bad and self._cfg_flag("notify_on_intrusion", True):
+                    sample = ", ".join(
+                        f"{c['rip']}:{c['rport']}->{c['lport']}"
+                        for c in bad[:5])
+                    log.warning("security: unexpected inbound: %s", sample)
+                    self._alert("intrusion",
+                                f"Подозрительные входящие подключения:\n{sample}\n"
+                                f"Всего: {len(bad)}")
+            if self._cfg_flag("block_unknown_ports", True):
+                current = set(self._scan_listeners())
+                if not self._known_ports:
+                    self._known_ports = set(current)
+                else:
+                    new_ports = current - self._known_ports
+                    if new_ports:
+                        log.warning("security: new listeners: %s", new_ports)
+                        if self._cfg_flag("notify_on_intrusion", True):
+                            self._alert("ports",
+                                        f"Открыты новые порты: {sorted(new_ports)}")
+                        self._known_ports |= new_ports
         except Exception as e:
             log.debug("check_intrusions: %s", e)
 
@@ -196,6 +216,7 @@ class SecurityGuard:
             return
         self._scan_interval = max(5.0, float(interval_s))
         self._stop.clear()
+        self._known_ports = set(self._scan_listeners())
         self._monitor_thread = threading.Thread(
             target=self._monitor_loop, daemon=True)
         self._monitor_thread.start()
@@ -212,30 +233,31 @@ class SecurityGuard:
                 log.debug("monitor loop: %s", e)
             self._stop.wait(self._scan_interval)
 
-    # ---------- лимит неудачных входов ----------
+    # ---------- failed logins ----------
 
-    def register_failed_login(self, source: str, max_attempts: int = 5) -> bool:
+    def register_failed_login(self, source: str) -> bool:
+        max_attempts = int(self._cfg.get("max_failed_logins", 5) or 5)
         now = time.time()
         with self._lock:
             arr = self._failed_logins.setdefault(source, [])
             arr.append(now)
             arr[:] = [t for t in arr if now - t < 600]
             if len(arr) >= max_attempts:
-                self._alert(
-                    "failed_login",
-                    f"Попытки входа ({source}): {len(arr)} за 10 мин. "
-                    f"Заблокировано.")
+                self._alert("failed_login",
+                            f"Попытки входа ({source}): {len(arr)} за 10 мин. "
+                            f"Заблокировано.")
                 return True
         return False
 
     def is_blocked(self, source: str) -> bool:
+        max_attempts = int(self._cfg.get("max_failed_logins", 5) or 5)
         now = time.time()
         with self._lock:
             arr = self._failed_logins.get(source, [])
             arr[:] = [t for t in arr if now - t < 600]
-            return len(arr) >= 5
+            return len(arr) >= max_attempts
 
-    # ---------- проверка целостности критичных файлов ----------
+    # ---------- integrity ----------
 
     def check_integrity(self) -> None:
         try:
