@@ -22,6 +22,8 @@ jobs:
           pip install -r requirements.txt
       - name: icon
         run: python tools/gen_icon.py
+      - name: tests
+        run: python tests/run_all.py
       - name: build
         run: >
           pyinstaller --noconfirm --onefile --windowed
