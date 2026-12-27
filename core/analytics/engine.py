@@ -8,13 +8,62 @@ from config.store import app_dir
 
 log = get_logger("vortex.analytics")
 
+KPI_TTL = 5.0
+MODULES_TTL = 10.0
+
 
 class Analytics:
     def __init__(self, mem=None, data_dir: Optional[Path] = None):
         self.mem = mem or get_memory()
         self.data_dir = data_dir or (app_dir() / "data")
+        self._kpi_cache: tuple[float, dict] | None = None
+        self._modules_cache: tuple[float, list] | None = None
 
-    def kpi(self, manager=None) -> dict:
+    def _videos_count(self) -> int:
+        try:
+            vdir = self.data_dir / "videos"
+            if not vdir.exists():
+                return 0
+            return sum(1 for p in vdir.rglob("*.mp4") if p.is_file())
+        except Exception:
+            return 0
+
+    def _posts_today(self) -> int:
+        try:
+            today = time.strftime("%Y-%m-%d")
+            posts = 0
+            for f in self.data_dir.glob("tiktok_*.json"):
+                try:
+                    st = json.loads(f.read_text("utf-8"))
+                    if st.get("posted_date") == today:
+                        posts += int(st.get("posted_today", 0))
+                except Exception:
+                    continue
+            return posts
+        except Exception:
+            return 0
+
+    def _captcha_wins(self) -> int:
+        try:
+            cf = self.data_dir / "captcha_memory.json"
+            if not cf.exists():
+                return 0
+            data = json.loads(cf.read_text("utf-8"))
+            total = 0
+            for strats in data.get("by_type", {}).values():
+                for st in strats.values():
+                    total += int(st.get("wins", 0))
+            return total
+        except Exception:
+            return 0
+
+    def kpi(self, manager=None, force: bool = False) -> dict:
+        now = time.time()
+        if not force and self._kpi_cache:
+            ts, val = self._kpi_cache
+            if now - ts < KPI_TTL:
+                return val
+
         bots = []
         alive = 0
         try:
@@ -24,66 +73,26 @@ class Analytics:
         except Exception:
             pass
 
-        videos = 0
-        try:
-            vdir = self.data_dir / "videos"
-            if vdir.exists():
-                videos = sum(1 for p in vdir.rglob("*.mp4")
-                             if p.is_file())
-        except Exception:
-            pass
-
-        posts_today = 0
-        try:
-            today = time.strftime("%Y-%m-%d")
-            for f in self.data_dir.glob("tiktok_*.json"):
-                try:
-                    st = json.loads(f.read_text("utf-8"))
-                    if st.get("posted_date") == today:
-                        posts_today += int(
-                            st.get("posted_today", 0))
-                except Exception:
-                    continue
-        except Exception:
-            pass
-
-        captcha_wins = 0
-        try:
-            cf = self.data_dir / "captcha_memory.json"
-            if cf.exists():
-                data = json.loads(cf.read_text("utf-8"))
-                for strats in data.get("by_type", {}).values():
-                    for st in strats.values():
-                        captcha_wins += int(st.get("wins", 0))
-        except Exception:
-            pass
-
-        trades = self._count(kind="trade")
-        errors = self._count(outcome="fail")
-
-        return {
+        data = {
             "alive": alive,
             "total": len(bots),
-            "videos": videos,
-            "posts_today": posts_today,
-            "captcha_wins": captcha_wins,
-            "trades": trades,
-            "errors": errors,
+            "videos": self._videos_count(),
+            "posts_today": self._posts_today(),
+            "captcha_wins": self._captcha_wins(),
+            "trades": self.mem.count_events(kind="trade"),
+            "errors": self.mem.count_events(outcome="fail"),
         }
+        self._kpi_cache = (now, data)
+        return data
 
-    def _count(self, kind: Optional[str] = None,
-               outcome: Optional[str] = None) -> int:
-        try:
-            rows = self.mem.recent_events(kind=kind, limit=5000)
-            if outcome:
-                rows = [r for r in rows
-                        if r.get("outcome") == outcome]
-            return len(rows)
-        except Exception:
-            return 0
+    def module_status(self, force: bool = False) -> list[dict]:
+        now = time.time()
+        if not force and self._modules_cache:
+            ts, val = self._modules_cache
+            if now - ts < MODULES_TTL:
+                return val
 
-    def module_status(self) -> list[dict]:
-        out = []
+        out: list[dict] = []
 
         def probe(name: str, fn):
             t0 = time.time()
@@ -108,6 +117,8 @@ class Analytics:
         probe("Humanizer", self._probe_humanizer)
         probe("Mind", self._probe_mind)
         probe("Analytics", self._probe_analytics)
+
+        self._modules_cache = (now, out)
         return out
 
     def _probe_agent(self):
@@ -157,40 +168,12 @@ class Analytics:
 
     def timeseries(self, days: int = 7) -> dict:
         days = max(1, min(int(days), 90))
-        now = time.time()
-        start = now - days * 86400
-        buckets: dict[str, dict] = {}
-        for i in range(days):
-            day = time.strftime(
-                "%m.%d", time.localtime(start + i * 86400))
-            buckets[day] = {"events": 0, "trades": 0,
-                            "posts": 0, "errors": 0}
         try:
-            rows = self.mem.recent_events(limit=5000)
-        except Exception:
-            rows = []
-        for r in rows:
-            ts = r.get("ts") or 0
-            if ts < start:
-                continue
-            day = time.strftime("%m.%d", time.localtime(ts))
-            if day not in buckets:
-                continue
-            buckets[day]["events"] += 1
-            if r.get("kind") == "trade":
-                buckets[day]["trades"] += 1
-            if r.get("kind") == "publish":
-                buckets[day]["posts"] += 1
-            if r.get("outcome") == "fail":
-                buckets[day]["errors"] += 1
-        labels = list(buckets.keys())
-        return {
-            "labels": labels,
-            "events": [buckets[d]["events"] for d in labels],
-            "trades": [buckets[d]["trades"] for d in labels],
-            "posts": [buckets[d]["posts"] for d in labels],
-            "errors": [buckets[d]["errors"] for d in labels],
-        }
+            return self.mem.day_series(days)
+        except Exception as e:
+            log.warning("timeseries: %s", e)
+            return {"labels": [], "events": [], "trades": [],
+                    "posts": [], "errors": []}
 
     def recent_actions(self, limit: int = 20) -> list[dict]:
         out = []
@@ -211,8 +194,7 @@ class Analytics:
     def export_csv(self, out_path: Path) -> Path:
         out_path.parent.mkdir(parents=True, exist_ok=True)
         rows = self.mem.recent_events(limit=10000)
-        with out_path.open("w", newline="",
-                           encoding="utf-8") as f:
+        with out_path.open("w", newline="", encoding="utf-8") as f:
             w = csv.writer(f)
             w.writerow(["ts", "bot", "kind", "action",
                         "outcome", "score", "meta"])
@@ -225,6 +207,13 @@ class Analytics:
                                ensure_ascii=False),
                 ])
         return out_path
+
+    def analyst_best_topic(self, bot: str) -> Optional[str]:
+        try:
+            from core.analyst import analyst
+            return analyst.best_topic(bot)
+        except Exception:
+            return None
 
 
 analytics = Analytics()
