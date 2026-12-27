@@ -2,6 +2,10 @@ let bridge = null;
 let chartMain = null;
 let chartAnalytics = null;
 let logsBuf = [];
+let lastKpiUpdate = 0;
+let lastModulesUpdate = 0;
+let currentPage = "main";
+let statusTimer = null;
 
 function initQWebChannel() {
   if (typeof QWebChannel === "undefined" || !window.qt || !qt.webChannelTransport) {
@@ -36,16 +40,26 @@ function requestTimeseries(d) { if (bridge) bridge.requestTimeseries(d); }
 function requestActions() { if (bridge) bridge.requestActions(); }
 
 function nav(page) {
+  currentPage = page;
   document.querySelectorAll(".page").forEach(p => p.classList.remove("active"));
   const el = document.getElementById("page-" + page);
-  if (el) el.classList.add("active");
+  if (el) {
+    el.classList.add("active");
+    el.classList.remove("appear");
+    void el.offsetWidth;
+    el.classList.add("appear");
+  }
   document.querySelectorAll(".nav-item").forEach(n => {
     n.classList.toggle("active", n.dataset.page === page);
   });
   if (page === "settings" && bridge) bridge.getConfig();
   if (page === "tiktok" && bridge) bridge.getAccounts();
   if (page === "chart" && bridge) bridge.getAccounts();
-  if (page === "analytics" && bridge) { requestKpis(); requestTimeseries(30); requestActions(); }
+  if (page === "analytics" && bridge) {
+    requestKpis();
+    requestTimeseries(30);
+    requestActions();
+  }
   if (page === "logs" && bridge) bridge.requestLogs();
 }
 
@@ -61,6 +75,7 @@ function buildNav() {
     ["logs", "Логи"]
   ];
   const nav = document.getElementById("nav");
+  if (!nav) return;
   items.forEach(([id, label]) => {
     const d = document.createElement("div");
     d.className = "nav-item";
@@ -78,6 +93,7 @@ let bots = {}, botMeshes = [], raycaster, mouse;
 
 function initThree() {
   const canvas = document.getElementById("scene");
+  if (!canvas || typeof THREE === "undefined") return;
   renderer = new THREE.WebGLRenderer({ canvas, antialias: true, alpha: true });
   renderer.setPixelRatio(Math.min(window.devicePixelRatio, 2));
   renderer.setSize(window.innerWidth, window.innerHeight);
@@ -181,6 +197,14 @@ function onSceneClick(e) {
 function onStatus(text) {
   const el = document.getElementById("sys-text");
   if (el) el.textContent = text || "idle";
+  const sb = document.getElementById("sb-left");
+  if (sb) sb.textContent = text || "Подключено к серверу";
+  clearTimeout(statusTimer);
+  const dot = document.getElementById("sys-dot");
+  if (dot) {
+    dot.style.background = "#ffb347";
+    statusTimer = setTimeout(() => { dot.style.background = "#3ddc84"; }, 1200);
+  }
 }
 
 function onLogLine(line) {
@@ -191,6 +215,9 @@ function onLogLine(line) {
 }
 
 function onKpis(json) {
+  const now = Date.now();
+  if (now - lastKpiUpdate < 700) return;
+  lastKpiUpdate = now;
   let data = {}; try { data = JSON.parse(json); } catch (e) { return; }
   const k = document.getElementById("kpis");
   if (k) {
@@ -201,7 +228,7 @@ function onKpis(json) {
       ["Сделки BinoDex", data.trades, "всего"]
     ];
     k.innerHTML = items.map(([l, v, s]) =>
-      `<div class="kpi"><div class="v">${v}</div><div class="l">${l}</div><div class="s">${s}</div></div>`
+      `<div class="kpi appear"><div class="v">${v}</div><div class="l">${l}</div><div class="s">${s}</div></div>`
     ).join("");
   }
   const ak = document.getElementById("ana-kpi");
@@ -213,12 +240,15 @@ function onKpis(json) {
       ["Ботов", data.alive + "/" + data.total]
     ];
     ak.innerHTML = items.map(([l, v]) =>
-      `<div class="kpi"><div class="v">${v}</div><div class="l">${l}</div></div>`
+      `<div class="kpi appear"><div class="v">${v}</div><div class="l">${l}</div></div>`
     ).join("");
   }
 }
 
 function onModules(json) {
+  const now = Date.now();
+  if (now - lastModulesUpdate < 1500) return;
+  lastModulesUpdate = now;
   let list = []; try { list = JSON.parse(json); } catch (e) { return; }
   const el = document.getElementById("modules");
   if (!el) return;
@@ -231,26 +261,28 @@ function onModules(json) {
 function onTimeseries(json) {
   let data = {}; try { data = JSON.parse(json); } catch (e) { return; }
   const ctx = document.getElementById("chart-main");
-  if (!ctx) return;
-  if (chartMain) chartMain.destroy();
-  chartMain = new Chart(ctx, {
-    type: "line",
-    data: {
-      labels: data.labels || [],
-      datasets: [
-        { label: "события", data: data.events || [], borderColor: "#a855f7", backgroundColor: "rgba(168,85,247,.18)", fill: true, tension: .35 },
-        { label: "сделки", data: data.trades || [], borderColor: "#7a3cff", fill: false, tension: .35 },
-        { label: "публикации", data: data.posts || [], borderColor: "#3ddc84", fill: false, tension: .35 }
-      ]
-    },
-    options: {
-      plugins: { legend: { labels: { color: "#c9bfe6" } } },
-      scales: {
-        x: { ticks: { color: "#8a7fa8" }, grid: { color: "rgba(255,255,255,.05)" } },
-        y: { ticks: { color: "#8a7fa8" }, grid: { color: "rgba(255,255,255,.05)" } }
+  if (ctx) {
+    if (chartMain) chartMain.destroy();
+    chartMain = new Chart(ctx, {
+      type: "line",
+      data: {
+        labels: data.labels || [],
+        datasets: [
+          { label: "события", data: data.events || [], borderColor: "#a855f7", backgroundColor: "rgba(168,85,247,.18)", fill: true, tension: .35 },
+          { label: "сделки", data: data.trades || [], borderColor: "#7a3cff", fill: false, tension: .35 },
+          { label: "публикации", data: data.posts || [], borderColor: "#3ddc84", fill: false, tension: .35 }
+        ]
+      },
+      options: {
+        animation: { duration: 400 },
+        plugins: { legend: { labels: { color: "#c9bfe6" } } },
+        scales: {
+          x: { ticks: { color: "#8a7fa8" }, grid: { color: "rgba(255,255,255,.05)" } },
+          y: { ticks: { color: "#8a7fa8" }, grid: { color: "rgba(255,255,255,.05)" } }
+        }
       }
-    }
-  });
+    });
+  }
   const actx = document.getElementById("chart-analytics");
   if (actx) {
     if (chartAnalytics) chartAnalytics.destroy();
@@ -261,6 +293,7 @@ function onTimeseries(json) {
         datasets: [{ label: "события", data: data.events || [], backgroundColor: "rgba(168,85,247,.6)" }]
       },
       options: {
+        animation: { duration: 400 },
         plugins: { legend: { display: false } },
         scales: {
           x: { ticks: { color: "#8a7fa8" } },
@@ -277,7 +310,7 @@ function onActions(json) {
     if (!el) return;
     el.innerHTML = items.map(a => {
       const t = a.ts ? new Date(a.ts * 1000).toLocaleTimeString() : "";
-      return `<div class="act"><div>${a.kind || ""} · ${a.action || ""} · ${a.outcome || ""}</div>
+      return `<div class="act appear"><div>${a.kind || ""} · ${a.action || ""} · ${a.outcome || ""}</div>
         <div class="t">${t}</div></div>`;
     }).join("");
   };
@@ -322,13 +355,13 @@ function onAccounts(json) {
   const tr = document.getElementById("tr-list");
   if (tt) {
     tt.innerHTML = (data.tiktok || []).map(a =>
-      `<div class="list-item"><div>${a.login} · ${a.topic || "auto"}</div>
+      `<div class="list-item appear"><div>${a.login} · ${a.topic || "auto"}</div>
        <div class="x" onclick="window._del('tiktok','${a.id}')">✕</div></div>`
     ).join("");
   }
   if (tr) {
     tr.innerHTML = (data.trading || []).map(a =>
-      `<div class="list-item"><div>${a.email} · ${a.demo ? "demo" : "real"}</div>
+      `<div class="list-item appear"><div>${a.email} · ${a.demo ? "demo" : "real"}</div>
        <div class="x" onclick="window._del('trading','${a.id}')">✕</div></div>`
     ).join("");
   }
@@ -340,7 +373,7 @@ function onFrame(botId, b64) {
   let tile = grid.querySelector(`[data-bot="${botId}"]`);
   if (!tile) {
     tile = document.createElement("div");
-    tile.className = "screen-tile";
+    tile.className = "screen-tile appear";
     tile.dataset.bot = botId;
     tile.innerHTML = `<img alt="${botId}" />`;
     grid.appendChild(tile);
