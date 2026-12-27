@@ -391,17 +391,32 @@ class VortexApp:
                 raise
         return runner
 
+    def _bot_label(self, bot_id: str) -> str:
+        try:
+            kind, acc_id = bot_id.split(":", 1)
+            store = self.tt_store if kind == "tiktok" else self.tr_store
+            for a in store.accounts:
+                if a.get("id") == acc_id:
+                    num = a.get("number", 0)
+                    prefix = "T" if kind == "tiktok" else "B"
+                    return f"{prefix}{num}"
+        except Exception:
+            pass
+        prefix = "T" if bot_id.startswith("tiktok:") else "B"
+        return prefix + bot_id.split(":", 1)[-1][-4:]
+
     def _send_bots(self, force: bool = False) -> None:
         bots = self.manager.list_bots()
         payload = []
         for b in bots:
             task = self.manager._tasks.get(b["bot_id"])
             engine = getattr(task, "engine", "") if task else ""
+            bid = b.get("bot_id", "")
             payload.append({
-                "id": b["bot_id"], "kind": b["kind"],
+                "id": bid, "kind": b["kind"],
                 "alive": b.get("alive", False),
                 "engine": engine,
-                "title": b["bot_id"].split(":", 1)[-1],
+                "title": self._bot_label(bid),
             })
         sig = json.dumps(payload, ensure_ascii=False)
         if not force and sig == self._last_bots_sig:
