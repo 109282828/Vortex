@@ -1,19 +1,21 @@
 from __future__ import annotations
-import asyncio, json, time
+import asyncio, time
 from typing import Optional, Callable, Awaitable
 from core.logger import get_logger
 from core.memory import get_memory
 from core.llm import LLM
-from core.analyst import analyst
-from core.strategist import strategist
+from core.mind import mind
 
 log = get_logger("vortex.agent")
+
+PLAN_CACHE_TTL = 20.0
+PLAN_CACHE_MAX = 64
 
 
 class VortexAgent:
     """Мозг: понимает задачу текстом, разбивает на шаги,
     выполняет через инструменты TikTok/BinoDex/браузера/памяти.
-    Опасные действия — только с подтверждением."""
+    Кэширует план и ускоряет выбор инструментов."""
 
     def __init__(self, manager=None,
                  ask_confirm: Optional[
@@ -25,8 +27,7 @@ class VortexAgent:
         self._busy = False
         self._current: Optional[dict] = None
         self._stop = False
-
-    # ---------- публичный вход ----------
+        self._plan_cache: dict[str, tuple] = {}
 
     async def run(self, task: str) -> dict:
         if self._busy:
@@ -38,7 +39,7 @@ class VortexAgent:
         self._current = {
             "task": task, "steps": steps,
             "done": 0, "started": t0,
-            "status": "running",
+            "status": "running", "log": [],
         }
         self.mem.kv_set("agent.current", self._current)
         results = []
@@ -48,11 +49,13 @@ class VortexAgent:
                     self._current["status"] = "stopped"
                     break
                 self._current["done"] = i
+                self._current["log"].append(
+                    {"ts": time.time(), "step": step})
                 self.mem.kv_set("agent.current", self._current)
                 res = await self._execute(step)
                 results.append({"step": step, "result": res})
                 self.mem.record_event(
-                    "agent", "step", step.get("tool", ""),
+                    "agent", "step", str(step.get("tool", "")),
                     "ok" if res.get("ok") else "fail",
                     1.0 if res.get("ok") else 0.0,
                     {"step": step, "result": res})
@@ -73,9 +76,25 @@ class VortexAgent:
     def current(self) -> Optional[dict]:
         return self._current
 
-    # ---------- планирование ----------
+    def _cache_plan(self, task: str, steps: list[dict]) -> None:
+        if len(self._plan_cache) >= PLAN_CACHE_MAX:
+            self._plan_cache.clear()
+        self._plan_cache[task] = (time.time(), steps)
+
+    def _get_cached_plan(self, task: str) -> Optional[list[dict]]:
+        item = self._plan_cache.get(task)
+        if not item:
+            return None
+        ts, steps = item
+        if time.time() - ts > PLAN_CACHE_TTL:
+            self._plan_cache.pop(task, None)
+            return None
+        return steps
 
     def _plan(self, task: str) -> list[dict]:
+        cached = self._get_cached_plan(task)
+        if cached:
+            return cached
         t = (task or "").lower()
         steps: list[dict] = []
         if any(k in t for k in ("опублик", "пост", "видео",
@@ -107,9 +126,8 @@ class VortexAgent:
             else:
                 steps.append({"tool": "memory_query",
                               "args": {"limit": 20}})
+        self._cache_plan(task, steps)
         return steps
-
-    # ---------- выполнение ----------
 
     async def _execute(self, step: dict) -> dict:
         tool = step.get("tool")
@@ -140,9 +158,7 @@ class VortexAgent:
             log.warning("agent tool %s: %s", tool, e)
             return {"ok": False, "error": str(e)}
 
-    # ---------- инструменты ----------
-
-    async def _tiktok_analyze(self, args: dict) -> dict:
+    async def _tiktok_analyze(self, _args: dict) -> dict:
         bot = self._find_bot("tiktok")
         if not bot:
             return {"ok": False, "error": "no tiktok bot"}
@@ -153,7 +169,7 @@ class VortexAgent:
         except Exception as e:
             return {"ok": False, "error": str(e)}
 
-    async def _tiktok_publish(self, args: dict) -> dict:
+    async def _tiktok_publish(self, _args: dict) -> dict:
         bot = self._find_bot("tiktok")
         if not bot:
             return {"ok": False, "error": "no tiktok bot"}
@@ -177,7 +193,7 @@ class VortexAgent:
         except Exception as e:
             return {"ok": False, "error": str(e)}
 
-    async def _trading_trade(self, args: dict) -> dict:
+    async def _trading_trade(self, _args: dict) -> dict:
         bot = self._find_bot("trading")
         if not bot:
             return {"ok": False, "error": "no trading bot"}
