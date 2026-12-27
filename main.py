@@ -29,6 +29,7 @@ from core.memory import get_memory
 from core.analytics import analytics
 from core.agent import agent as vortex_agent
 from core.security import guard
+from core.notify.telegram import get_notifier
 from ui.pages.screen_page import bus as frame_bus
 
 log = get_logger("vortex.main")
@@ -92,8 +93,12 @@ class VortexApp:
         self._last_kpi_ts = 0.0
         self._last_modules_ts = 0.0
         self._last_agent_sig = ""
+        self._last_watch_ts = 0.0
+        self._watch_interval_s = 600.0
 
         self.mem = get_memory()
+        self.notifier = get_notifier()
+        self.notifier.configure(self.cfg)
 
         self.loop = asyncio.new_event_loop()
         self.loop_thread = threading.Thread(
@@ -136,6 +141,7 @@ class VortexApp:
         self._log_path = DATA_DIR.parent / "logs" / "vortex.log"
         self._last_log_size = 0
 
+        self._assign_numbers()
         self._rebuild_bots()
         self._send_accounts()
         self._send_cfg()
@@ -148,13 +154,55 @@ class VortexApp:
 
         self.shell.show()
         log.info("vortex started, data=%s", DATA_DIR)
+
+        try:
+            if self.cfg.get("security", {}).get("watch_intrusions", True):
+                guard.start_monitor(15.0)
+        except Exception as e:
+            log.warning("guard monitor: %s", e)
+
+        if self.notifier.enabled and self.cfg.get("telegram", {}).get("notify_on_start", True):
+            self.notifier.send_async(
+                "🚀 <b>Vortex стартовал</b>\n"
+                f"Боты: {len(self.manager.list_bots())} · "
+                f"время {time.strftime('%H:%M:%S')}")
+
         self._run_bootstrap_async()
+
+    # ---------- номера ботов ----------
+
+    def _assign_numbers(self) -> None:
+        """Проставляет номера T1..T20 / B1..B20 аккаунтам, у которых нет number."""
+        try:
+            used_t = {int(a.get("number", 0)) for a in self.tt_store.accounts
+                      if str(a.get("number", "")).isdigit()}
+            for a in self.tt_store.accounts:
+                if not a.get("number"):
+                    for n in range(1, 21):
+                        if n not in used_t:
+                            a["number"] = n
+                            used_t.add(n)
+                            break
+            used_b = {int(a.get("number", 0)) for a in self.tr_store.accounts
+                      if str(a.get("number", "")).isdigit()}
+            for a in self.tr_store.accounts:
+                if not a.get("number"):
+                    for n in range(1, 21):
+                        if n not in used_b:
+                            a["number"] = n
+                            used_b.add(n)
+                            break
+            self.tt_store._save()
+            self.tr_store._save()
+        except Exception as e:
+            log.warning("assign_numbers: %s", e)
 
     def _run_bootstrap_async(self) -> None:
         def worker():
             try:
                 guard.sanitize_log_file()
                 guard.backup("startup")
+                guard.check_integrity()
             except Exception as e:
                 log.warning("security startup: %s", e)
             if not is_bootstrapped():
@@ -197,11 +245,13 @@ class VortexApp:
         payload = {
             "tiktok": [
                 {"id": a["id"], "login": a.get("login", ""),
-                 "topic": a.get("topic", "auto")}
+                 "topic": a.get("topic", "auto"),
+                 "number": a.get("number", 0)}
                 for a in self.tt_store.accounts],
             "trading": [
                 {"id": a["id"], "email": a.get("email", ""),
-                 "demo": a.get("demo", True)}
+                 "demo": a.get("demo", True),
+                 "number": a.get("number", 0)}
                 for a in self.tr_store.accounts],
         }
         self.bridge.accountsChanged.emit(json.dumps(payload, ensure_ascii=False))
@@ -219,6 +269,7 @@ class VortexApp:
             cfg_store.save(data)
             self.cfg = cfg_store.load()
             set_level(self.cfg["runtime"]["log_level"])
+            self.notifier.configure(self.cfg)
             self._rebuild_bots()
             self._send_cfg()
             self.shell.set_status("settings saved")
@@ -232,23 +283,31 @@ class VortexApp:
                 fut = asyncio.run_coroutine_threadsafe(
                     adder.add_account(login, password, {}), self.loop)
                 acc = fut.result()
+                self._assign_numbers()
                 self._send_accounts()
                 self._rebuild_bots()
                 self.shell.set_status(f"tiktok added: {acc['id']}")
+                self.notifier.send_async(
+                    f"➕ TikTok аккаунт добавлен: {acc.get('number', '?')}")
             except Exception as e:
                 log.error("add tiktok: %s", e)
                 self.shell.set_status(f"tiktok error: {e}")
+                self.notifier.send_async(f"❌ Ошибка добавления TikTok: {e}")
         threading.Thread(target=run, daemon=True).start()
 
     def _add_trading(self, email: str) -> None:
         try:
             acc = self.tr_store.add(email, demo=True)
+            self._assign_numbers()
             self._send_accounts()
             self._rebuild_bots()
             self.shell.set_status(f"trading added: {acc['id']}")
+            self.notifier.send_async(
+                f"➕ BinoDex аккаунт добавлен: {acc.get('number', '?')}")
         except Exception as e:
             log.error("add trading: %s", e)
             self.shell.set_status(f"trading error: {e}")
+            self.notifier.send_async(f"❌ Ошибка добавления BinoDex: {e}")
 
     def _remove_account(self, kind: str, account_id: str) -> None:
         try:
@@ -302,6 +361,9 @@ class VortexApp:
                 fut.result()
             except Exception as e:
                 log.error("bot %s failed: %s", type(bot).__name__, e)
+                if self.cfg.get("telegram", {}).get("notify_on_error", True):
+                    self.notifier.send_async(
+                        f"❌ Бот упал: {type(bot).__name__}: {e}")
                 raise
         return runner
 
@@ -408,20 +470,34 @@ class VortexApp:
                 if sig != self._last_agent_sig:
                     self._last_agent_sig = sig
                     self.bridge.agentChanged.emit(sig)
+
+            now = time.time()
+            if self.notifier.enabled and now - self._last_watch_ts >= self._watch_interval_s:
+                self._last_watch_ts = now
+                threading.Thread(
+                    target=self.notifier.report_if_due,
+                    args=(self.manager, True),
+                    daemon=True).start()
         except Exception:
             pass
 
     def start_all(self) -> None:
         self.shell.set_status("starting bots…")
         threading.Thread(target=self.manager.start_all, daemon=True).start()
+        if self.notifier.enabled and self.cfg.get("telegram", {}).get("notify_on_start", True):
+            self.notifier.send_async("▶️ <b>Боты запускаются</b>")
 
     def stop_all(self) -> None:
         self.shell.set_status("stopping bots…")
         threading.Thread(target=self.manager.stop_all, daemon=True).start()
+        if self.notifier.enabled and self.cfg.get("telegram", {}).get("notify_on_stop", True):
+            self.notifier.send_async("⏸ <b>Боты остановлены</b>")
 
     def restart_all(self) -> None:
         self.shell.set_status("restarting bots…")
         threading.Thread(target=self.manager.restart_all, daemon=True).start()
+        if self.notifier.enabled:
+            self.notifier.send_async("🔄 <b>Перезапуск ботов</b>")
 
     def shutdown(self) -> None:
         log.info("shutdown requested")
@@ -430,9 +506,18 @@ class VortexApp:
         except Exception:
             pass
         try:
+            guard.stop_monitor()
+        except Exception:
+            pass
+        try:
             self.manager.stop_all()
         except Exception as e:
             log.warning("stop_all: %s", e)
+        if self.notifier.enabled and self.cfg.get("telegram", {}).get("notify_on_stop", True):
+            try:
+                self.notifier.send("🛑 <b>Vortex остановлен</b>")
+            except Exception:
+                pass
         try:
             self.mem.close()
         except Exception:
