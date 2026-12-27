@@ -43,6 +43,7 @@ class WebBridge(QObject):
     agentRunRequested = pyqtSignal(str)
     agentStopRequested = pyqtSignal()
     analyticsExportRequested = pyqtSignal()
+    telegramTestRequested = pyqtSignal()
 
     def __init__(self, parent=None):
         super().__init__(parent)
@@ -115,6 +116,10 @@ class WebBridge(QObject):
     @pyqtSlot()
     def analyticsExport(self):
         self.analyticsExportRequested.emit()
+
+    @pyqtSlot()
+    def telegramTest(self):
+        self.telegramTestRequested.emit()
 
     @pyqtSlot(str)
     def submitCode(self, code: str):
