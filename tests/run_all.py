@@ -39,6 +39,12 @@ CHECKS = [
      "import tempfile; from pathlib import Path; "
      "m = Mind(Memory(Path(tempfile.mkdtemp()) / 'm.sqlite')); "
      "assert m.choose('b','trade',['buy','sell']) in ('buy','sell')"),
+    ("mind.context",
+     "from core.mind import Mind; from core.memory import Memory; "
+     "import tempfile; from pathlib import Path; "
+     "m = Mind(Memory(Path(tempfile.mkdtemp()) / 'm.sqlite')); "
+     "h = m.hypothesis('b','trade','buy', hour=12, vol_bucket='mid'); "
+     "assert 'pnl_sum' in h"),
     ("analytics.kpi",
      "from core.analytics import analytics; "
      "k = analytics.kpi(manager=None, force=True); "
@@ -47,15 +53,30 @@ CHECKS = [
      "from core.analytics import analytics; "
      "p = analytics.trading_pnl(force=True); "
      "assert 'winrate' in p and 'daily_pnl' in p"),
+    ("analyst.decay",
+     "from core.analyst import Analyst; from core.memory import Memory; "
+     "import tempfile; from pathlib import Path; "
+     "a = Analyst(Memory(Path(tempfile.mkdtemp()) / 'm.sqlite')); "
+     "assert isinstance(a.action_scores('b','trade'), dict)"),
     ("agent.plan",
      "from core.agent import agent; "
      "assert agent._plan('опубликуй видео')[0]['tool'] == 'tiktok_analyze'"),
+    ("telegram.notifier",
+     "from core.notify.telegram import TelegramNotifier; "
+     "n = TelegramNotifier(enabled=False); "
+     "assert n.send('x') is False"),
+    ("security.guard",
+     "from core.security import guard; "
+     "assert guard.is_dangerous('switch to real') is True"),
+    ("runtime.keeper",
+     "from core.runtime_keeper import get_keeper; "
+     "k = get_keeper(); k.heartbeat(); assert k is not None"),
     ("web_bridge.reexport",
      "from ui.web_bridge import WebBridge; assert WebBridge"),
     ("config.merge",
      "from config import store as s; "
      "d = s._merge_defaults({'trading': {'pair': 'USD/JPY OTC'}}); "
-     "assert 'expiry_short' in d['trading']"),
+     "assert 'expiry_short' in d['trading'] and 'telegram' in d"),
 ]
 
 def main() -> int:
