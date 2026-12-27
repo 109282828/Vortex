@@ -16,6 +16,7 @@ class WebBridge(QObject):
     botsChanged = pyqtSignal(str)
     statusChanged = pyqtSignal(str)
     logLine = pyqtSignal(str)
+    logsReset = pyqtSignal(str)
     frameReady = pyqtSignal(str, str)
     kpisChanged = pyqtSignal(str)
     codeRequested = pyqtSignal(str)
@@ -40,6 +41,7 @@ class WebBridge(QObject):
     requestTimeseriesRequested = pyqtSignal(int)
     requestActionsRequested = pyqtSignal()
     requestLogsRequested = pyqtSignal()
+    requestBotsRequested = pyqtSignal()
     agentRunRequested = pyqtSignal(str)
     agentStopRequested = pyqtSignal()
     analyticsExportRequested = pyqtSignal()
@@ -50,77 +52,49 @@ class WebBridge(QObject):
         self._code_cb: Optional[Callable[[str], None]] = None
 
     @pyqtSlot()
-    def startAll(self):
-        self.startRequested.emit()
-
+    def startAll(self): self.startRequested.emit()
     @pyqtSlot()
-    def stopAll(self):
-        self.stopRequested.emit()
-
+    def stopAll(self): self.stopRequested.emit()
     @pyqtSlot()
-    def restartAll(self):
-        self.restartRequested.emit()
-
+    def restartAll(self): self.restartRequested.emit()
     @pyqtSlot(str, str)
     def addTikTok(self, login: str, password: str):
         self.tiktokAddRequested.emit(login, password)
-
     @pyqtSlot(str)
     def addTrading(self, email: str):
         self.tradingAddRequested.emit(email)
-
     @pyqtSlot(str, str)
     def removeAccount(self, kind: str, account_id: str):
         self.removeAccountRequested.emit(kind, account_id)
-
     @pyqtSlot(str)
     def saveConfig(self, payload: str):
         self.configSaveRequested.emit(payload)
-
     @pyqtSlot()
-    def getConfig(self):
-        self.configGetRequested.emit()
-
+    def getConfig(self): self.configGetRequested.emit()
     @pyqtSlot()
-    def getAccounts(self):
-        self.accountsGetRequested.emit()
-
+    def getAccounts(self): self.accountsGetRequested.emit()
     @pyqtSlot()
-    def requestKpis(self):
-        self.requestKpisRequested.emit()
-
+    def requestKpis(self): self.requestKpisRequested.emit()
     @pyqtSlot()
-    def requestModules(self):
-        self.requestModulesRequested.emit()
-
+    def requestModules(self): self.requestModulesRequested.emit()
     @pyqtSlot(int)
     def requestTimeseries(self, days: int):
         self.requestTimeseriesRequested.emit(int(days))
-
     @pyqtSlot()
-    def requestActions(self):
-        self.requestActionsRequested.emit()
-
+    def requestActions(self): self.requestActionsRequested.emit()
     @pyqtSlot()
-    def requestLogs(self):
-        self.requestLogsRequested.emit()
-
+    def requestLogs(self): self.requestLogsRequested.emit()
+    @pyqtSlot()
+    def requestBots(self): self.requestBotsRequested.emit()
     @pyqtSlot(str)
     def agentRun(self, task: str):
         self.agentRunRequested.emit(task)
-
     @pyqtSlot()
-    def agentStop(self):
-        self.agentStopRequested.emit()
-
+    def agentStop(self): self.agentStopRequested.emit()
     @pyqtSlot()
-    def analyticsExport(self):
-        self.analyticsExportRequested.emit()
-
+    def analyticsExport(self): self.analyticsExportRequested.emit()
     @pyqtSlot()
-    def telegramTest(self):
-        self.telegramTestRequested.emit()
-
+    def telegramTest(self): self.telegramTestRequested.emit()
     @pyqtSlot(str)
     def submitCode(self, code: str):
         cb = self._code_cb
