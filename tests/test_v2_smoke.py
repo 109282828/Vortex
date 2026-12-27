@@ -25,17 +25,18 @@ def test_memory_roundtrip(tmp_path, monkeypatch):
     mem.close()
 
 
-def test_analyst_kpi(tmp_path, monkeypatch):
+def test_analytics_kpi(tmp_path, monkeypatch):
     monkeypatch.setenv("APPDATA", str(tmp_path))
     from core.memory import Memory
     from core.analytics import analytics as ana
     mem = Memory(tmp_path / "memory.sqlite")
     ana.mem = mem
+    ana._kpi_cache = None
     mem.record_event("bot1", "publish", "topic1", "ok", 1.0,
                      {"topic": "topic1"})
     mem.record_event("bot1", "trade", "buy", "ok", 1.0,
                      {"dir": "buy"})
-    k = ana.kpi(manager=None)
+    k = ana.kpi(manager=None, force=True)
     assert k["posts_today"] >= 0
     assert k["trades"] == 1
     assert ana.analyst_best_topic("bot1") in (None, "topic1")
