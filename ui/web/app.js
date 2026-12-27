@@ -17,6 +17,7 @@ function initQWebChannel() {
     bridge.botsChanged.connect(onBotsChanged);
     bridge.statusChanged.connect(onStatus);
     bridge.logLine.connect(onLogLine);
+    bridge.logsReset.connect(onLogsReset);
     bridge.frameReady.connect(onFrame);
     bridge.kpisChanged.connect(onKpis);
     bridge.codeRequested.connect(onCodeRequested);
@@ -31,6 +32,7 @@ function initQWebChannel() {
     requestModules();
     requestTimeseries(7);
     requestActions();
+    requestBots();
   });
 }
 
@@ -38,6 +40,7 @@ function requestKpis() { if (bridge) bridge.requestKpis(); }
 function requestModules() { if (bridge) bridge.requestModules(); }
 function requestTimeseries(d) { if (bridge) bridge.requestTimeseries(d); }
 function requestActions() { if (bridge) bridge.requestActions(); }
+function requestBots() { if (bridge) bridge.requestBots(); }
 
 function nav(page) {
   currentPage = page;
@@ -86,10 +89,11 @@ function buildNav() {
   });
 }
 
-/* ---------- 3D фон ---------- */
+/* ---------- 3D фон (только если THREE загружен) ---------- */
 
 let scene, camera, renderer, clock;
 let bots = {}, botMeshes = [], raycaster, mouse;
+let threeReady = false;
 
 function makeLabelSprite(text, color) {
   const canvas = document.createElement("canvas");
@@ -112,7 +116,11 @@ function makeLabelSprite(text, color) {
 
 function initThree() {
   const canvas = document.getElementById("scene");
-  if (!canvas || typeof THREE === "undefined") return;
+  if (!canvas || typeof THREE === "undefined") {
+    threeReady = false;
+    return;
+  }
+  threeReady = true;
   renderer = new THREE.WebGLRenderer({ canvas, antialias: true, alpha: true });
   renderer.setPixelRatio(Math.min(window.devicePixelRatio, 2));
   renderer.setSize(window.innerWidth, window.innerHeight);
@@ -121,8 +129,7 @@ function initThree() {
   camera = new THREE.PerspectiveCamera(55, window.innerWidth / window.innerHeight, 0.1, 200);
   camera.position.set(0, 9, 16);
   camera.lookAt(0, 0, 0);
-  const amb = new THREE.AmbientLight(0x7a3cff, 0.7);
-  scene.add(amb);
+  scene.add(new THREE.AmbientLight(0x7a3cff, 0.7));
   const p1 = new THREE.PointLight(0xa855f7, 2.2, 60); p1.position.set(-8, 10, 6); scene.add(p1);
   const p2 = new THREE.PointLight(0x7a3cff, 2.2, 60); p2.position.set(8, 8, -6); scene.add(p2);
   const grid = new THREE.GridHelper(60, 60, 0x7a3cff, 0x241a3f);
@@ -162,6 +169,7 @@ function makeBotMesh(kind, label) {
 }
 
 function layoutBots() {
+  if (!threeReady) return;
   const arr = Object.values(bots);
   const n = arr.length;
   if (!n) return;
@@ -182,23 +190,33 @@ function onBotsChanged(json) {
     const id = item.id; seen.add(id);
     const label = item.title || id.split(":").pop();
     if (!bots[id]) {
-      const mesh = makeBotMesh(item.kind, label);
-      scene.add(mesh);
-      bots[id] = { id, kind: item.kind, engine: item.engine || "", mesh, alive: !!item.alive };
-      botMeshes.push(mesh);
+      if (threeReady) {
+        const mesh = makeBotMesh(item.kind, label);
+        scene.add(mesh);
+        bots[id] = { id, kind: item.kind, engine: item.engine || "", mesh, alive: !!item.alive };
+        botMeshes.push(mesh);
+      } else {
+        bots[id] = { id, kind: item.kind, engine: item.engine || "", mesh: null, alive: !!item.alive };
+      }
     } else {
       bots[id].alive = !!item.alive;
     }
   });
   Object.keys(bots).forEach(id => {
-    if (!seen.has(id)) { scene.remove(bots[id].mesh); delete bots[id]; }
+    if (!seen.has(id)) {
+      if (threeReady && bots[id].mesh) scene.remove(bots[id].mesh);
+      delete bots[id];
+    }
   });
-  botMeshes = Object.values(bots).map(b => b.mesh);
-  layoutBots();
+  if (threeReady) {
+    botMeshes = Object.values(bots).filter(b => b.mesh).map(b => b.mesh);
+    layoutBots();
+  }
 }
 
 function animate() {
   requestAnimationFrame(animate);
+  if (!threeReady) return;
   const t = clock.getElapsedTime();
   Object.values(bots).forEach((b, idx) => {
     if (!b.mesh) return;
@@ -212,6 +230,7 @@ function animate() {
 }
 
 function onSceneClick(e) {
+  if (!threeReady) return;
   const rect = renderer.domElement.getBoundingClientRect();
   mouse.x = ((e.clientX - rect.left) / rect.width) * 2 - 1;
   mouse.y = -((e.clientY - rect.top) / rect.height) * 2 + 1;
@@ -244,6 +263,12 @@ function onStatus(text) {
     dot.style.background = "#ffb347";
     statusTimer = setTimeout(() => { dot.style.background = "#3ddc84"; }, 1200);
   }
+}
+
+function onLogsReset(_payload) {
+  logsBuf = [];
+  const el = document.getElementById("logs");
+  if (el) el.textContent = "";
 }
 
 function onLogLine(line) {
@@ -323,12 +348,12 @@ function onModules(json) {
   ).join("");
 }
 
-function onTimeseries(json) {
-  let data = {}; try { data = JSON.parse(json); } catch (e) { return; }
-  const ctx = document.getElementById("chart-main");
-  if (ctx) {
-    if (chartMain) chartMain.destroy();
-    chartMain = new Chart(ctx, {
+function drawChart(canvasId, type, data) {
+  const ctx = document.getElementById(canvasId);
+  if (!ctx) return null;
+  if (typeof Chart === "undefined") return null;
+  if (type === "line") {
+    return new Chart(ctx, {
       type: "line",
       data: {
         labels: data.labels || [],
@@ -348,25 +373,29 @@ function onTimeseries(json) {
       }
     });
   }
-  const actx = document.getElementById("chart-analytics");
-  if (actx) {
-    if (chartAnalytics) chartAnalytics.destroy();
-    chartAnalytics = new Chart(actx, {
-      type: "bar",
-      data: {
-        labels: data.labels || [],
-        datasets: [{ label: "события", data: data.events || [], backgroundColor: "rgba(168,85,247,.6)" }]
-      },
-      options: {
-        animation: { duration: 400 },
-        plugins: { legend: { display: false } },
-        scales: {
-          x: { ticks: { color: "#8a7fa8" } },
-          y: { ticks: { color: "#8a7fa8" } }
-        }
+  return new Chart(ctx, {
+    type: "bar",
+    data: {
+      labels: data.labels || [],
+      datasets: [{ label: "события", data: data.events || [], backgroundColor: "rgba(168,85,247,.6)" }]
+    },
+    options: {
+      animation: { duration: 400 },
+      plugins: { legend: { display: false } },
+      scales: {
+        x: { ticks: { color: "#8a7fa8" } },
+        y: { ticks: { color: "#8a7fa8" } }
       }
-    });
-  }
+    }
+  });
+}
+
+function onTimeseries(json) {
+  let data = {}; try { data = JSON.parse(json); } catch (e) { return; }
+  if (chartMain) chartMain.destroy();
+  chartMain = drawChart("chart-main", "line", data);
+  if (chartAnalytics) chartAnalytics.destroy();
+  chartAnalytics = drawChart("chart-analytics", "bar", data);
 }
 
 function onActions(json) {
