@@ -86,11 +86,12 @@ class Analytics:
                 if st.get("daily_date") == today:
                     daily += float(st.get("daily_pnl", 0.0) or 0.0)
                     trades_today += int(st.get("daily_trades", 0) or 0)
-                total += float(st.get("daily_pnl", 0.0) or 0.0)
                 balance += float(st.get("balance", 0.0) or 0.0)
                 for t in st.get("trades", []) or []:
-                    if "ok" in t:
+                    if "ok" in t and t.get("ok") is not None:
                         trades_total += 1
+                        pnl_t = float(t.get("pnl", 0.0) or 0.0)
+                        total += pnl_t
                         if t.get("ok"):
                             wins += 1
                         else:
@@ -159,17 +160,11 @@ class Analytics:
             t0 = time.time()
             try:
                 ok, detail = fn()
-                out.append({
-                    "name": name, "ok": bool(ok),
-                    "detail": detail,
-                    "ms": round((time.time() - t0) * 1000),
-                })
+                out.append({"name": name, "ok": bool(ok), "detail": detail,
+                            "ms": round((time.time() - t0) * 1000)})
             except Exception as e:
-                out.append({
-                    "name": name, "ok": False,
-                    "detail": f"error: {e}",
-                    "ms": round((time.time() - t0) * 1000),
-                })
+                out.append({"name": name, "ok": False, "detail": f"error: {e}",
+                            "ms": round((time.time() - t0) * 1000)})
 
         probe("Vortex Agent", self._probe_agent)
         probe("Browser", self._probe_browser)
@@ -233,8 +228,7 @@ class Analytics:
             return self.mem.day_series(days)
         except Exception as e:
             log.warning("timeseries: %s", e)
-            return {"labels": [], "events": [], "trades": [],
-                    "posts": [], "errors": []}
+            return {"labels": [], "events": [], "trades": [], "posts": [], "errors": []}
 
     def recent_actions(self, limit: int = 20) -> list[dict]:
         out = []
@@ -243,13 +237,9 @@ class Analytics:
         except Exception:
             rows = []
         for r in rows:
-            out.append({
-                "ts": r.get("ts"),
-                "kind": r.get("kind"),
-                "action": r.get("action"),
-                "outcome": r.get("outcome"),
-                "bot": r.get("bot"),
-            })
+            out.append({"ts": r.get("ts"), "kind": r.get("kind"),
+                        "action": r.get("action"), "outcome": r.get("outcome"),
+                        "bot": r.get("bot")})
         return out
 
     def export_csv(self, out_path: Path) -> Path:
@@ -257,16 +247,11 @@ class Analytics:
         rows = self.mem.recent_events(limit=10000)
         with out_path.open("w", newline="", encoding="utf-8") as f:
             w = csv.writer(f)
-            w.writerow(["ts", "bot", "kind", "action",
-                        "outcome", "score", "meta"])
+            w.writerow(["ts", "bot", "kind", "action", "outcome", "score", "meta"])
             for r in rows:
-                w.writerow([
-                    r.get("ts"), r.get("bot"),
-                    r.get("kind"), r.get("action"),
-                    r.get("outcome"), r.get("score"),
-                    json.dumps(r.get("meta") or {},
-                               ensure_ascii=False),
-                ])
+                w.writerow([r.get("ts"), r.get("bot"), r.get("kind"),
+                            r.get("action"), r.get("outcome"), r.get("score"),
+                            json.dumps(r.get("meta") or {}, ensure_ascii=False)])
         return out_path
 
     def analyst_best_topic(self, bot: str) -> Optional[str]:
