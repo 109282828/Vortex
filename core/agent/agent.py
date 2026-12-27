@@ -1,6 +1,6 @@
 from __future__ import annotations
 import asyncio, time
-from typing import Optional, Callable, Awaitable
+from typing import Optional
 from core.logger import get_logger
 from core.memory import get_memory
 from core.llm import LLM
@@ -13,15 +13,8 @@ PLAN_CACHE_MAX = 64
 
 
 class VortexAgent:
-    """Мозг: понимает задачу текстом, разбивает на шаги,
-    выполняет через инструменты TikTok/BinoDex/браузера/памяти.
-    Кэширует план и ускоряет выбор инструментов."""
-
-    def __init__(self, manager=None,
-                 ask_confirm: Optional[
-                     Callable[[str], Awaitable[bool]]] = None):
+    def __init__(self, manager=None):
         self.manager = manager
-        self.ask_confirm = ask_confirm
         self.mem = get_memory()
         self.llm = LLM()
         self._busy = False
@@ -36,11 +29,8 @@ class VortexAgent:
         self._stop = False
         t0 = time.time()
         steps = self._plan(task)
-        self._current = {
-            "task": task, "steps": steps,
-            "done": 0, "started": t0,
-            "status": "running", "log": [],
-        }
+        self._current = {"task": task, "steps": steps, "done": 0,
+                         "started": t0, "status": "running", "log": []}
         self.mem.kv_set("agent.current", self._current)
         results = []
         try:
@@ -49,16 +39,14 @@ class VortexAgent:
                     self._current["status"] = "stopped"
                     break
                 self._current["done"] = i
-                self._current["log"].append(
-                    {"ts": time.time(), "step": step})
+                self._current["log"].append({"ts": time.time(), "step": step})
                 self.mem.kv_set("agent.current", self._current)
                 res = await self._execute(step)
                 results.append({"step": step, "result": res})
-                self.mem.record_event(
-                    "agent", "step", str(step.get("tool", "")),
-                    "ok" if res.get("ok") else "fail",
-                    1.0 if res.get("ok") else 0.0,
-                    {"step": step, "result": res})
+                self.mem.record_event("agent", "step", str(step.get("tool", "")),
+                                      "ok" if res.get("ok") else "fail",
+                                      1.0 if res.get("ok") else 0.0,
+                                      {"step": step, "result": res})
             self._current["done"] = len(steps)
             self._current["status"] = "done"
             self.mem.kv_set("agent.current", self._current)
@@ -97,35 +85,24 @@ class VortexAgent:
             return cached
         t = (task or "").lower()
         steps: list[dict] = []
-        if any(k in t for k in ("опублик", "пост", "видео",
-                                "publish", "video")):
-            steps.append({"tool": "tiktok_analyze",
-                          "args": {"topic": "auto"}})
-            steps.append({"tool": "tiktok_publish",
-                          "args": {"topic": "auto"}})
-        elif any(k in t for k in ("торг", "сделк", "trade",
-                                  "bino", "binodex")):
-            steps.append({"tool": "trading_trade",
-                          "args": {"direction": "auto"}})
-        elif any(k in t for k in ("прогрев", "warmup",
-                                  "warm")):
-            steps.append({"tool": "tiktok_warmup",
-                          "args": {"count": 5}})
-        elif any(k in t for k in ("анализ", "analyze",
-                                  "тренд", "trend")):
-            steps.append({"tool": "tiktok_analyze",
-                          "args": {"topic": "auto"}})
+        if any(k in t for k in ("опублик", "пост", "видео", "publish", "video")):
+            steps.append({"tool": "tiktok_analyze", "args": {"topic": "auto"}})
+            steps.append({"tool": "tiktok_publish", "args": {"topic": "auto"}})
+        elif any(k in t for k in ("торг", "сделк", "trade", "bino", "binodex")):
+            steps.append({"tool": "trading_trade", "args": {"direction": "auto"}})
+        elif any(k in t for k in ("прогрев", "warmup", "warm")):
+            steps.append({"tool": "tiktok_warmup", "args": {"count": 5}})
+        elif any(k in t for k in ("анализ", "analyze", "тренд", "trend")):
+            steps.append({"tool": "tiktok_analyze", "args": {"topic": "auto"}})
         elif any(k in t for k in ("старт", "start", "запуст")):
             steps.append({"tool": "bot_start", "args": {}})
         elif any(k in t for k in ("стоп", "stop", "останов")):
             steps.append({"tool": "bot_stop", "args": {}})
         else:
             if self.llm.available():
-                steps.append({"tool": "llm_ask",
-                              "args": {"prompt": task}})
+                steps.append({"tool": "llm_ask", "args": {"prompt": task}})
             else:
-                steps.append({"tool": "memory_query",
-                              "args": {"limit": 20}})
+                steps.append({"tool": "memory_query", "args": {"limit": 20}})
         self._cache_plan(task, steps)
         return steps
 
@@ -146,13 +123,9 @@ class VortexAgent:
             if tool == "bot_stop":
                 return self._bot_stop()
             if tool == "memory_query":
-                return {"ok": True,
-                        "items": self.mem.recent_events(
-                            limit=int(args.get("limit", 20)))}
+                return {"ok": True, "items": self.mem.recent_events(limit=int(args.get("limit", 20)))}
             if tool == "llm_ask":
-                return {"ok": True,
-                        "answer": self.llm.ask(
-                            args.get("prompt", ""))}
+                return {"ok": True, "answer": self.llm.ask(args.get("prompt", ""))}
             return {"ok": False, "error": f"unknown tool {tool}"}
         except Exception as e:
             log.warning("agent tool %s: %s", tool, e)
@@ -164,8 +137,7 @@ class VortexAgent:
             return {"ok": False, "error": "no tiktok bot"}
         try:
             await bot._analyze_trends()
-            return {"ok": True, "trends": len(
-                bot.state.get("trends") or [])}
+            return {"ok": True, "trends": len(bot.state.get("trends") or [])}
         except Exception as e:
             return {"ok": False, "error": str(e)}
 
@@ -175,9 +147,7 @@ class VortexAgent:
             return {"ok": False, "error": "no tiktok bot"}
         try:
             await bot._maybe_publish()
-            return {"ok": True,
-                    "posted_today": bot.state.get(
-                        "posted_today", 0)}
+            return {"ok": True, "posted_today": bot.state.get("posted_today", 0)}
         except Exception as e:
             return {"ok": False, "error": str(e)}
 
@@ -206,13 +176,13 @@ class VortexAgent:
     def _bot_start(self) -> dict:
         if not self.manager:
             return {"ok": False, "error": "no manager"}
-        self.manager.start_all()
+        threading.Thread(target=self.manager.start_all, daemon=True).start()
         return {"ok": True}
 
     def _bot_stop(self) -> dict:
         if not self.manager:
             return {"ok": False, "error": "no manager"}
-        self.manager.stop_all()
+        threading.Thread(target=self.manager.stop_all, daemon=True).start()
         return {"ok": True}
 
     def _find_bot(self, kind: str):
