@@ -356,7 +356,8 @@ class TradingBot:
             direction = detected
         balance_before = await self._read_balance()
         await self._open_trade(direction, expiry_seconds)
-        await self._sleep(expiry_seconds + 3)
+        min_close = int(self.cfg.get("min_close_seconds", 29) or 29)
+        await self._sleep(max(expiry_seconds, min_close) + 3)
         balance_after = await self._read_balance()
         pnl = 0.0
         if balance_before is not None and balance_after is not None:
