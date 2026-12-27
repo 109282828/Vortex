@@ -381,13 +381,13 @@ function onAccounts(json) {
   const tr = document.getElementById("tr-list");
   if (tt) {
     tt.innerHTML = (data.tiktok || []).map(a =>
-      `<div class="list-item appear"><div>${a.login} · ${a.topic || "auto"}</div>
+      `<div class="list-item appear"><div>[T${a.number || "?"}] ${a.login} · ${a.topic || "auto"}</div>
        <div class="x" onclick="window._del('tiktok','${a.id}')">✕</div></div>`
     ).join("");
   }
   if (tr) {
     tr.innerHTML = (data.trading || []).map(a =>
-      `<div class="list-item appear"><div>${a.email} · ${a.demo ? "demo" : "real"}</div>
+      `<div class="list-item appear"><div>[B${a.number || "?"}] ${a.email} · ${a.demo ? "demo" : "real"}</div>
        <div class="x" onclick="window._del('trading','${a.id}')">✕</div></div>`
     ).join("");
   }
@@ -459,6 +459,7 @@ function bindButtons() {
     const ta = document.getElementById("cfg-json");
     if (bridge && ta) bridge.saveConfig(ta.value);
   });
+  bind("tg-test", () => { if (bridge) bridge.telegramTest(); });
   bind("agent-run", () => {
     const inp = document.getElementById("agent-task");
     if (!inp || !bridge) return;
