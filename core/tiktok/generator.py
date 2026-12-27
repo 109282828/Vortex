@@ -26,8 +26,7 @@ def _font(size: int):
     return ImageFont.load_default()
 
 
-def _gradient_bg(t: float, accent=(255, 47, 191),
-                 accent2=(122, 60, 255)) -> Image.Image:
+def _gradient_bg(t: float, accent=(255, 47, 191), accent2=(122, 60, 255)) -> Image.Image:
     img = Image.new("RGB", (W, H), (6, 4, 12))
     px = img.load()
     phase = t * 1.7
@@ -61,9 +60,7 @@ def _wrap(draw, text, font, max_w):
     return lines
 
 
-def _hook_clip(text: str, duration: float,
-               topic: str) -> ImageClip:
-    """Хук-карточка: крупный вопрос/обещание, яркий акцент."""
+def _hook_clip(text: str, duration: float, topic: str) -> ImageClip:
     base = _gradient_bg(0.4, accent=(255, 80, 200), accent2=(120, 40, 255))
     d = ImageDraw.Draw(base)
     big = _font(110)
@@ -77,14 +74,12 @@ def _hook_clip(text: str, duration: float,
         d.text((x, y), ln, font=big, fill=(255, 255, 255))
     sub = f"#{topic}"
     tw = d.textlength(sub, font=sm)
-    d.text(((W - tw) / 2, y0 + len(lines) * 130 + 40), sub,
-           font=sm, fill=(255, 230, 250))
+    d.text(((W - tw) / 2, y0 + len(lines) * 130 + 40), sub, font=sm, fill=(255, 230, 250))
     base = base.filter(ImageFilter.GaussianBlur(0.3))
     return ImageClip(base).set_duration(max(2.5, duration))
 
 
-def _scene_clip(text: str, duration: float, idx: int,
-                topic: str) -> ImageClip:
+def _scene_clip(text: str, duration: float, idx: int, topic: str) -> ImageClip:
     base = _gradient_bg(idx * 0.6)
     d = ImageDraw.Draw(base)
     big, small = _font(84), _font(54)
@@ -97,8 +92,7 @@ def _scene_clip(text: str, duration: float, idx: int,
         d.text((x, y), ln, font=big, fill=(255, 255, 255))
     sub = f"#{topic}"
     tw = d.textlength(sub, font=small)
-    d.text(((W - tw) / 2, H - 240), sub, font=small,
-           fill=(255, 220, 250))
+    d.text(((W - tw) / 2, H - 240), sub, font=small, fill=(255, 220, 250))
     base = base.filter(ImageFilter.GaussianBlur(0.4))
     return ImageClip(base).set_duration(max(0.5, duration))
 
@@ -108,24 +102,19 @@ class VideoGenerator:
         self.cfg = cfg
         self.work_dir = work_dir
         self.work_dir.mkdir(parents=True, exist_ok=True)
-        self.voice = get_voice(language="ru")
+        voice_cfg = cfg.get("voice") or {}
+        self.voice = get_voice(language=str(voice_cfg.get("language", "ru")), cfg=voice_cfg)
         self.llm = LLM(cfg.get("llm") or {})
 
-    async def generate(self, account_id: str, topic: str,
-                       trends: list[dict]) -> Optional[Path]:
-        return await asyncio.to_thread(self._generate_sync,
-                                       account_id, topic, trends)
+    async def generate(self, account_id: str, topic: str, trends: list[dict]) -> Optional[Path]:
+        return await asyncio.to_thread(self._generate_sync, account_id, topic, trends)
 
-    def _top_audio_from_trends(self,
-                               trends: list[dict]) -> list[Path]:
-        """Топ-3 аудио из трендов (по лайкам/длительности)."""
+    def _top_audio_from_trends(self, trends: list[dict]) -> list[Path]:
         if not trends:
             return []
-        best = sorted(
-            trends,
-            key=lambda t: (int(t.get("likes", 0)),
-                           float(t.get("duration", 0) or 0)),
-            reverse=True)[:6]
+        best = sorted(trends, key=lambda t: (int(t.get("likes", 0)),
+                                             float(t.get("duration", 0) or 0)),
+                      reverse=True)[:6]
         refs: list[Path] = []
         for t in best:
             url = (t.get("src") or t.get("url") or "").strip()
@@ -167,8 +156,7 @@ class VideoGenerator:
             pass
         return None
 
-    def _generate_sync(self, account_id: str, topic: str,
-                       trends: list[dict]) -> Optional[Path]:
+    def _generate_sync(self, account_id: str, topic: str, trends: list[dict]) -> Optional[Path]:
         vo_clip = None
         banner_clip = None
         main = None
@@ -178,15 +166,11 @@ class VideoGenerator:
         try:
             refs = self._top_audio_from_trends(trends)
             best_ref = random.choice(refs) if refs else None
-
-            uid = hashlib.sha256(
-                f"{account_id}:{topic}:{time.time()}".encode()
-            ).hexdigest()[:10]
+            uid = hashlib.sha256(f"{account_id}:{topic}:{time.time()}".encode()).hexdigest()[:10]
             run_dir = self.work_dir / uid
             run_dir.mkdir(parents=True, exist_ok=True)
 
-            beats = self._llm_beats(topic) or \
-                self._beats_from_trends(topic, trends)
+            beats = self._llm_beats(topic) or self._beats_from_trends(topic, trends)
             if not beats:
                 log.error("[%s] no beats for video", account_id)
                 return None
@@ -214,10 +198,8 @@ class VideoGenerator:
             per = body_dur / max(1, len(body))
 
             hook_clip = _hook_clip(hook, hook_dur, topic)
-            body_clips = [_scene_clip(b, per, i, topic)
-                          for i, b in enumerate(body)]
-            main = concatenate_videoclips(
-                [hook_clip] + body_clips, method="compose")
+            body_clips = [_scene_clip(b, per, i, topic) for i, b in enumerate(body)]
+            main = concatenate_videoclips([hook_clip] + body_clips, method="compose")
             main = main.set_duration(total_dur).set_audio(vo_clip)
 
             banner_mp4 = run_dir / "banner.mp4"
@@ -227,25 +209,20 @@ class VideoGenerator:
                 banner_clip = VideoFileClip(str(banner_mp4)).resize((W, H))
 
             mid = total_dur * 0.7
-            pre = main.subclip(0, mid).without_audio().set_audio(
-                vo_clip.subclip(0, mid))
+            pre = main.subclip(0, mid).without_audio().set_audio(vo_clip.subclip(0, mid))
             rest_start = min(mid, vo_clip.duration or total_dur)
             post = main.subclip(mid, total_dur).without_audio().set_audio(
                 vo_clip.subclip(rest_start, vo_clip.duration or total_dur))
 
             if banner_clip is not None:
-                final = concatenate_videoclips(
-                    [pre, banner_clip, post], method="compose")
+                final = concatenate_videoclips([pre, banner_clip, post], method="compose")
             else:
-                final = concatenate_videoclips(
-                    [pre, post], method="compose")
+                final = concatenate_videoclips([pre, post], method="compose")
 
             out = run_dir / f"video_{uid}.mp4"
             final.write_videofile(str(out), fps=FPS, codec="libx264",
-                                  audio_codec="aac", logger=None,
-                                  threads=2)
-            log.info("[%s] video built: %s (%.1fs)",
-                     account_id, out.name, final.duration)
+                                  audio_codec="aac", logger=None, threads=2)
+            log.info("[%s] video built: %s (%.1fs)", account_id, out.name, final.duration)
             return out
         except Exception as e:
             log.error("[%s] generate failed: %s", account_id, e)
@@ -264,16 +241,14 @@ class VideoGenerator:
         scenes = self.llm.scenes(topic, duration=15)
         if not scenes:
             return None
-        beats = [str(s.get("text") or "").strip()
-                 for s in scenes if s.get("text")]
+        beats = [str(s.get("text") or "").strip() for s in scenes if s.get("text")]
         beats = [b for b in beats if b]
         if not beats:
             return None
         log.info("[%s] LLM scenes: %d", "gen", len(beats))
         return beats
 
-    def _beats_from_trends(self, topic: str,
-                           trends: list[dict]) -> list[str]:
+    def _beats_from_trends(self, topic: str, trends: list[dict]) -> list[str]:
         hooks = [f"смотри, что делает {topic}",
                  f"это меняет всё про {topic}",
                  f"секрет {topic}, который скрывают",
@@ -299,15 +274,12 @@ class VideoGenerator:
             f_big, f_sm = _font(120), _font(56)
             txt = "VORTEX"
             tw = d.textlength(txt, font=f_big)
-            d.text(((W - tw) / 2, H / 2 - 140), txt, font=f_big,
-                   fill=(255, 255, 255))
+            d.text(((W - tw) / 2, H / 2 - 140), txt, font=f_big, fill=(255, 255, 255))
             sub = f"@{topic} • смотри до конца"
             tw2 = d.textlength(sub, font=f_sm)
-            d.text(((W - tw2) / 2, H / 2 + 30), sub, font=f_sm,
-                   fill=(255, 220, 250))
+            d.text(((W - tw2) / 2, H / 2 + 30), sub, font=f_sm, fill=(255, 220, 250))
             bar_w = int(W * 0.6 * (0.5 + 0.5 * math.sin(t * 6)))
-            d.rectangle([(W - bar_w) / 2, H / 2 + 150,
-                         (W + bar_w) / 2, H / 2 + 168],
+            d.rectangle([(W - bar_w) / 2, H / 2 + 150, (W + bar_w) / 2, H / 2 + 168],
                         fill=(255, 47, 191))
             return im
 
@@ -329,10 +301,8 @@ class VideoGenerator:
             except Exception as e:
                 log.warning("banner audio: %s", e)
         try:
-            clip.write_videofile(str(out_mp4), fps=FPS,
-                                 codec="libx264",
-                                 audio_codec="aac", logger=None,
-                                 threads=2)
+            clip.write_videofile(str(out_mp4), fps=FPS, codec="libx264",
+                                 audio_codec="aac", logger=None, threads=2)
         finally:
             try:
                 clip.close()
