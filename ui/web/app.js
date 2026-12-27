@@ -214,30 +214,56 @@ function onLogLine(line) {
   if (el) { el.textContent = logsBuf.join("\n"); el.scrollTop = el.scrollHeight; }
 }
 
+function fmtMoney(v) {
+  const n = Number(v || 0);
+  const sign = n > 0 ? "+" : "";
+  return sign + n.toFixed(2);
+}
+
 function onKpis(json) {
   const now = Date.now();
   if (now - lastKpiUpdate < 700) return;
   lastKpiUpdate = now;
   let data = {}; try { data = JSON.parse(json); } catch (e) { return; }
+
+  const pnlDaily = Number(data.pnl_daily || 0);
+  const pnlTotal = Number(data.pnl_total || 0);
+  const winrate = Math.round((data.winrate || 0) * 100);
+  const balance = Number(data.balance || 0);
+
   const k = document.getElementById("kpis");
   if (k) {
     const items = [
       ["Активные задачи", data.alive + " / " + data.total, "боты"],
       ["Создано видео", data.videos, "файлов"],
       ["Публикации 24ч", data.posts_today, "за сегодня"],
-      ["Сделки BinoDex", data.trades, "всего"]
+      ["BinoDex PnL (день)", fmtMoney(pnlDaily), "винрейт " + winrate + "%"]
     ];
-    k.innerHTML = items.map(([l, v, s]) =>
-      `<div class="kpi appear"><div class="v">${v}</div><div class="l">${l}</div><div class="s">${s}</div></div>`
-    ).join("");
+    k.innerHTML = items.map(([l, v, s]) => {
+      const cls = (l.indexOf("PnL") >= 0)
+        ? (pnlDaily >= 0 ? "pos" : "neg") : "";
+      return `<div class="kpi appear"><div class="v ${cls}">${v}</div><div class="l">${l}</div><div class="s">${s}</div></div>`;
+    }).join("");
   }
+
+  const pnlBlock = document.getElementById("pnl-block");
+  if (pnlBlock) {
+    pnlBlock.innerHTML = `
+      <div class="pnl-row">
+        <div class="pnl-item"><div class="v ${pnlDaily >= 0 ? "pos" : "neg"}">${fmtMoney(pnlDaily)}</div><div class="l">PnL за день</div></div>
+        <div class="pnl-item"><div class="v ${pnlTotal >= 0 ? "pos" : "neg"}">${fmtMoney(pnlTotal)}</div><div class="l">PnL общий</div></div>
+        <div class="pnl-item"><div class="v">${balance.toFixed(2)}</div><div class="l">Баланс</div></div>
+        <div class="pnl-item"><div class="v">${winrate}%</div><div class="l">Винрейт</div></div>
+      </div>`;
+  }
+
   const ak = document.getElementById("ana-kpi");
   if (ak) {
     const items = [
       ["Капч решено", data.captcha_wins],
       ["Сделок", data.trades],
       ["Ошибок", data.errors],
-      ["Ботов", data.alive + "/" + data.total]
+      ["PnL день", fmtMoney(pnlDaily)]
     ];
     ak.innerHTML = items.map(([l, v]) =>
       `<div class="kpi appear"><div class="v">${v}</div><div class="l">${l}</div></div>`
