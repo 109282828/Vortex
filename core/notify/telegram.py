@@ -1,6 +1,5 @@
 from __future__ import annotations
-import json, time, threading
-from pathlib import Path
+import html, json, time, threading
 from typing import Optional
 import requests
 from core.logger import get_logger
@@ -11,11 +10,12 @@ log = get_logger("vortex.notify")
 API_BASE = "https://api.telegram.org/bot{token}/sendMessage"
 
 
-class TelegramNotifier:
-    """Отправка сообщений в Telegram + отчёты смотрителя."""
+def esc(s) -> str:
+    return html.escape(str(s if s is not None else ""), quote=False)
 
-    def __init__(self, token: str = "", chat_id: str = "",
-                 enabled: bool = True):
+
+class TelegramNotifier:
+    def __init__(self, token: str = "", chat_id: str = "", enabled: bool = True):
         self.token = (token or "").strip()
         self.chat_id = str(chat_id or "").strip()
         self.enabled = bool(enabled and self.token and self.chat_id)
@@ -31,30 +31,28 @@ class TelegramNotifier:
         self.enabled = bool(tg.get("enabled", True) and self.token and self.chat_id)
 
     def send(self, text: str, parse_mode: str = "HTML") -> bool:
-        if not self.enabled:
-            return False
-        if not text:
+        if not self.enabled or not text:
             return False
         try:
             url = API_BASE.format(token=self.token)
-            r = requests.post(
-                url,
-                json={"chat_id": self.chat_id, "text": text,
-                      "parse_mode": parse_mode,
-                      "disable_web_page_preview": True},
-                timeout=15)
+            r = requests.post(url, json={
+                "chat_id": self.chat_id, "text": text,
+                "parse_mode": parse_mode,
+                "disable_web_page_preview": True,
+            }, timeout=15)
             if r.status_code != 200:
-                log.warning("telegram HTTP %s: %s", r.status_code, r.text[:200])
+                log.warning("telegram HTTP %s", r.status_code)
                 return False
             return True
         except Exception as e:
-            log.warning("telegram send: %s", e)
+            msg = str(e)
+            if self.token and self.token in msg:
+                msg = msg.replace(self.token, "***")
+            log.warning("telegram send: %s", msg)
             return False
 
     def send_async(self, text: str) -> None:
         threading.Thread(target=self.send, args=(text,), daemon=True).start()
-
-    # ---------- алерты ----------
 
     def alert(self, kind: str, text: str, cooldown_s: float = 60.0) -> None:
         now = time.time()
@@ -63,12 +61,9 @@ class TelegramNotifier:
             if now - last < cooldown_s:
                 return
             self._last_alert[kind] = now
-        self.send_async(f"⚠️ <b>ALERT · {kind}</b>\n{text}")
-
-    # ---------- номера ботов ----------
+        self.send_async(f"⚠️ <b>ALERT · {esc(kind)}</b>\n{esc(text)}")
 
     def _bot_numbers(self) -> dict[str, str]:
-        """Читает номера из account-файлов, если есть."""
         result: dict[str, str] = {}
         try:
             for f in self.data_dir.glob("tiktok_*.json"):
@@ -101,8 +96,6 @@ class TelegramNotifier:
         short = bot_id.split(":", 1)[-1][-4:]
         return f"[{kind}{short}]"
 
-    # ---------- отчёт смотрителя ----------
-
     def watcher_report(self, manager=None) -> str:
         now = time.strftime("%H:%M:%S")
         numbers = self._bot_numbers()
@@ -118,10 +111,9 @@ class TelegramNotifier:
             pass
 
         lines: list[str] = []
-        lines.append(f"📊 <b>Vortex Watch</b> · {now}")
+        lines.append(f"📊 <b>Vortex Watch</b> · {esc(now)}")
         lines.append(f"Боты: <b>{alive}/{total}</b> активны")
 
-        # Trading PnL и кто в плюсе/минусе
         try:
             from core.analytics import analytics
             pnl = analytics.trading_pnl(force=True)
@@ -135,7 +127,6 @@ class TelegramNotifier:
         except Exception as e:
             log.warning("watcher pnl: %s", e)
 
-        # по каждому боту (номера + состояние)
         rows = []
         for b in bots:
             bid = b.get("bot_id", "")
@@ -150,9 +141,9 @@ class TelegramNotifier:
                 if f.exists():
                     st = json.loads(f.read_text("utf-8"))
                     if kind == "trading":
-                        pnl = float(st.get("daily_pnl", 0.0) or 0.0)
+                        pnl_v = float(st.get("daily_pnl", 0.0) or 0.0)
                         streak = int(st.get("loss_streak", 0) or 0)
-                        detail = f" {pnl:+.2f}$" + (f" · лузстрик {streak}" if streak else "")
+                        detail = f" {pnl_v:+.2f}$" + (f" · лузстрик {streak}" if streak else "")
                     else:
                         posts = int(st.get("posted_today", 0) or 0)
                         detail = f" постов: {posts}"
@@ -163,9 +154,8 @@ class TelegramNotifier:
         if rows:
             lines.append("")
             for state, label, kind, detail in rows[:40]:
-                lines.append(f"{state} <b>{label}</b> {kind}{detail}")
+                lines.append(f"{state} <b>{esc(label)}</b> {esc(kind)}{esc(detail)}")
 
-        # Ошибки/капчи
         try:
             from core.analytics import analytics
             kpi = analytics.kpi(manager=manager, force=True)
@@ -179,9 +169,11 @@ class TelegramNotifier:
 
         return "\n".join(lines)
 
-    def report_if_due(self, manager=None, force: bool = False) -> bool:
+    def report_if_due(self, manager=None, force: bool = False,
+                      interval_min: float = 10.0) -> bool:
         now = time.time()
-        if not force and now - self._last_report < 600:
+        interval_s = max(60.0, float(interval_min) * 60.0)
+        if not force and now - self._last_report < interval_s:
             return False
         self._last_report = now
         text = self.watcher_report(manager)
