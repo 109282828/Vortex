@@ -5,13 +5,11 @@ from core.curiosity import curiosity
 
 
 class Planner:
-    def tiktok_decision(self, bot_id: str, state: dict,
-                        cfg: dict) -> str:
+    def tiktok_decision(self, bot_id: str, state: dict, cfg: dict) -> str:
         if sched.in_sleep_window():
             return "wait"
         if not state.get("warmed"):
-            if time.time() - state.get("entered_at", 0) \
-                    < 24 * 3600:
+            if time.time() - state.get("entered_at", 0) < 24 * 3600:
                 return "warmup"
             return "active"
         mode, _ = sched.current_block()
@@ -23,12 +21,13 @@ class Planner:
             return "explore"
         return mode or "recs"
 
-    def trading_decision(self, bot_id: str, cfg: dict,
-                         state: dict) -> str:
+    def trading_decision(self, bot_id: str, cfg: dict, state: dict) -> str:
+        min_close = int(cfg.get("min_close_seconds", 29) or 29)
+        cooldown = max(6, min_close)
         trades = state.get("trades") or []
         if trades:
-            last_ts = max(t.get("ts", 0) for t in trades)
-            if time.time() - last_ts < 6:
+            last_ts = max(float(t.get("ts", 0) or 0) for t in trades)
+            if time.time() - last_ts < cooldown:
                 return "wait"
         return "trade"
 
