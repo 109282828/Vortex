@@ -34,6 +34,12 @@ class BotTask:
         if not self._thread:
             return
         self.state = "stopping"
+        bot = getattr(self, "_bot", None)
+        if bot and hasattr(bot, "stop"):
+            try:
+                bot.stop()
+            except Exception:
+                pass
         self._thread.stop()
         self._thread.join(timeout=10)
         self.state = "idle"
