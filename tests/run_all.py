@@ -8,31 +8,26 @@ if str(ROOT) not in sys.path:
 
 CHECKS = [
     ("stealth.profile",
-     "from core.stealth import make_profile; "
-     "assert make_profile('x').user_agent"),
+     "from core.stealth import make_profile; assert make_profile('x').user_agent"),
     ("stealth.script",
      "from core.stealth import make_profile, stealth_script; "
      "assert 'x' in stealth_script(make_profile('x'))"),
     ("recovery.retry",
-     "from core.recovery import Retry; "
+     "from core.recovery import Retry\n"
      "@Retry(where='t', tries=1, base=0.001)\n"
-     "def f(): return 1\nassert f() == 1"),
+     "def f(): return 1\n"
+     "assert f() == 1"),
     ("engines.pick",
-     "from core.browser_selector import pick_engine; "
-     "assert pick_engine('a')"),
+     "from core.browser_selector import pick_engine; assert pick_engine('a')"),
     ("schedule.block",
-     "from core.tiktok import schedule as s; "
-     "assert s.current_block()[0]"),
+     "from core.tiktok import schedule as s; assert s.current_block()[0]"),
     ("schedule.best_hours",
-     "from core.tiktok import schedule as s; "
-     "assert isinstance(s.best_hours_from_stats('x'), list)"),
+     "from core.tiktok import schedule as s; assert isinstance(s.best_hours_from_stats('x'), list)"),
     ("voice.mode",
-     "from core.voice import get_voice; "
-     "assert get_voice().mode"),
+     "from core.voice import get_voice; assert get_voice().mode"),
     ("selectors.reg",
-     "from core.selectors import SelectorRegistry; "
-     "from pathlib import Path; import tempfile; "
-     "d = Path(tempfile.mkdtemp()); "
+     "from core.selectors import SelectorRegistry; from pathlib import Path; "
+     "import tempfile; d = Path(tempfile.mkdtemp()); "
      "assert SelectorRegistry(d).list_for('tiktok','like_btn')"),
     ("mind.choose",
      "from core.mind import Mind; from core.memory import Memory; "
@@ -46,12 +41,10 @@ CHECKS = [
      "h = m.hypothesis('b','trade','buy', hour=12, vol_bucket='mid'); "
      "assert 'pnl_sum' in h"),
     ("analytics.kpi",
-     "from core.analytics import analytics; "
-     "k = analytics.kpi(manager=None, force=True); "
+     "from core.analytics import analytics; k = analytics.kpi(manager=None, force=True); "
      "assert 'trades' in k and 'pnl_daily' in k"),
     ("analytics.pnl",
-     "from core.analytics import analytics; "
-     "p = analytics.trading_pnl(force=True); "
+     "from core.analytics import analytics; p = analytics.trading_pnl(force=True); "
      "assert 'winrate' in p and 'daily_pnl' in p"),
     ("analyst.decay",
      "from core.analyst import Analyst; from core.memory import Memory; "
@@ -59,15 +52,12 @@ CHECKS = [
      "a = Analyst(Memory(Path(tempfile.mkdtemp()) / 'm.sqlite')); "
      "assert isinstance(a.action_scores('b','trade'), dict)"),
     ("agent.plan",
-     "from core.agent import agent; "
-     "assert agent._plan('опубликуй видео')[0]['tool'] == 'tiktok_analyze'"),
+     "from core.agent import agent; assert agent._plan('опубликуй видео')[0]['tool'] == 'tiktok_analyze'"),
     ("telegram.notifier",
      "from core.notify.telegram import TelegramNotifier; "
-     "n = TelegramNotifier(enabled=False); "
-     "assert n.send('x') is False"),
+     "n = TelegramNotifier(enabled=False); assert n.send('x') is False"),
     ("security.guard",
-     "from core.security import guard; "
-     "assert guard.is_dangerous('switch to real') is True"),
+     "from core.security import guard; assert guard.is_dangerous('switch to real') is True"),
     ("runtime.keeper",
      "from core.runtime_keeper import get_keeper; "
      "k = get_keeper(); k.heartbeat(); assert k is not None"),
