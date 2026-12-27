@@ -6,13 +6,11 @@ from core.logger import get_logger
 
 log = get_logger("vortex.bootstrap")
 
-APP_DIR = Path(os.environ.get(
-    "APPDATA", str(Path.home()))) / "VortexBots"
+APP_DIR = Path(os.environ.get("APPDATA", str(Path.home()))) / "VortexBots"
 try:
     APP_DIR.mkdir(parents=True, exist_ok=True)
 except Exception:
-    APP_DIR = Path(os.environ.get(
-        "TEMP", str(Path.home()))) / "VortexBots"
+    APP_DIR = Path(os.environ.get("TEMP", str(Path.home()))) / "VortexBots"
     APP_DIR.mkdir(parents=True, exist_ok=True)
 
 MARKER = APP_DIR / "bootstrap.json"
@@ -31,8 +29,7 @@ def _save_marker(data: dict) -> None:
     try:
         APP_DIR.mkdir(parents=True, exist_ok=True)
         tmp = MARKER.with_suffix(".tmp")
-        tmp.write_text(json.dumps(data, ensure_ascii=False,
-                                  indent=2), "utf-8")
+        tmp.write_text(json.dumps(data, ensure_ascii=False, indent=2), "utf-8")
         tmp.replace(MARKER)
     except Exception as e:
         log.warning("save marker: %s", e)
@@ -43,9 +40,8 @@ def _which(name: str) -> Optional[str]:
 
 
 def ensure_python_deps() -> bool:
-    need = ["playwright", "moviepy", "PIL", "psutil",
-            "cryptography", "requests", "imageio_ffmpeg",
-            "yt_dlp", "pyttsx3", "PyQt6", "zoneinfo"]
+    need = ["playwright", "moviepy", "PIL", "psutil", "cryptography",
+            "requests", "imageio_ffmpeg", "yt_dlp", "pyttsx3", "PyQt6", "zoneinfo"]
     missing = []
     for mod in need:
         try:
@@ -60,8 +56,7 @@ def ensure_python_deps() -> bool:
 
 
 def ensure_playwright_browsers() -> dict:
-    result = {"chromium": False, "firefox": False,
-              "webkit": False}
+    result = {"chromium": False, "firefox": False, "webkit": False}
     try:
         from playwright.sync_api import sync_playwright  # noqa
     except Exception as e:
@@ -70,9 +65,7 @@ def ensure_playwright_browsers() -> dict:
     try:
         base_env = os.environ.get("PLAYWRIGHT_BROWSERS_PATH")
         base = Path(base_env) if base_env else (
-            Path(os.environ.get(
-                "LOCALAPPDATA", str(Path.home())))
-            / "ms-playwright")
+            Path(os.environ.get("LOCALAPPDATA", str(Path.home()))) / "ms-playwright")
         if base.exists():
             for d in base.iterdir():
                 low = d.name.lower()
@@ -105,7 +98,11 @@ def ensure_ffmpeg() -> bool:
     return False
 
 
-def ensure_xtts() -> bool:
+def ensure_xtts(cfg: Optional[dict] = None) -> bool:
+    cfg = cfg or {}
+    if not cfg.get("use_xtts", True):
+        log.info("bootstrap: xtts disabled by config")
+        return False
     try:
         import torch  # noqa
         from TTS.api import TTS  # noqa
@@ -116,39 +113,35 @@ def ensure_xtts() -> bool:
         return False
 
 
-def ensure_ollama() -> dict:
+def ensure_ollama(cfg: Optional[dict] = None) -> dict:
+    cfg = cfg or {}
+    url = (cfg.get("ollama_url") or "http://localhost:11434").rstrip("/")
     state = {"installed": False, "model": False}
     try:
         import requests
-        r = requests.get("http://localhost:11434/api/tags",
-                         timeout=5)
+        r = requests.get(url + "/api/tags", timeout=5)
         if r.status_code == 200:
             state["installed"] = True
-            models = [m.get("name")
-                      for m in (r.json().get("models") or [])
-                      if m.get("name")]
-            if any(m.startswith("llama3")
-                   or m.startswith("qwen")
-                   or m.startswith("mistral")
-                   or m.startswith("phi")
-                   for m in models):
+            models = [m.get("name") for m in (r.json().get("models") or []) if m.get("name")]
+            want_model = cfg.get("model") or ""
+            if want_model and want_model in models:
                 state["model"] = True
-            log.info(
-                "bootstrap: ollama installed=%s model=%s",
-                state["installed"], state["model"])
+            elif any(m.startswith(("llama3", "qwen", "mistral", "phi")) for m in models):
+                state["model"] = True
+            log.info("bootstrap: ollama installed=%s model=%s",
+                     state["installed"], state["model"])
             return state
     except Exception:
         pass
-    log.warning("bootstrap: ollama NOT reachable on "
-                "localhost:11434")
+    log.warning("bootstrap: ollama NOT reachable on %s", url)
     return state
 
 
 def ensure_models(cfg: dict) -> dict:
     state = {"xtts": False, "ollama": {}}
-    if cfg.get("voice", {}).get("use_xtts", True):
-        state["xtts"] = ensure_xtts()
-    state["ollama"] = ensure_ollama()
+    if (cfg.get("voice") or {}).get("use_xtts", True):
+        state["xtts"] = ensure_xtts(cfg.get("voice") or {})
+    state["ollama"] = ensure_ollama(cfg.get("llm") or {})
     return state
 
 
@@ -157,8 +150,7 @@ def ensure_all(cfg: dict, force: bool = False) -> dict:
     if marker.get("done") and not force:
         return marker
     t0 = time.time()
-    state = {"started": time.time(), "done": False,
-             "steps": {}}
+    state = {"started": time.time(), "done": False, "steps": {}}
     log.info("bootstrap: start (check-only mode)")
     state["steps"]["deps"] = ensure_python_deps()
     state["steps"]["browsers"] = ensure_playwright_browsers()
