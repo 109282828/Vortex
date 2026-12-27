@@ -55,7 +55,10 @@ class TradingBot:
         return {"lessons": [], "trades": [], "balance": 0.0,
                 "demo": True, "logged_in": False,
                 "code_attempts": 0, "dream_date": "",
-                "last_trade_ts": 0.0}
+                "last_trade_ts": 0.0, "loss_streak": 0,
+                "pause_until": 0.0, "daily_pnl": 0.0,
+                "daily_date": "", "daily_trades": 0,
+                "initial_balance": 0.0}
 
     def _save_state(self) -> None:
         self.state_dir.mkdir(parents=True, exist_ok=True)
@@ -78,6 +81,13 @@ class TradingBot:
         if keys:
             self.sel_sync.preload(domain, keys, bundles)
 
+    def _reset_daily_if_needed(self) -> None:
+        today = time.strftime("%Y-%m-%d")
+        if self.state.get("daily_date") != today:
+            self.state["daily_date"] = today
+            self.state["daily_pnl"] = 0.0
+            self.state["daily_trades"] = 0
+
     async def run(self) -> None:
         await self.browser.start()
         await self._attach_stream()
@@ -94,6 +104,10 @@ class TradingBot:
                     p = self._human.rest_if_needed()
                     if p:
                         await self._sleep(p)
+                    self._reset_daily_if_needed()
+                    if time.time() < float(self.state.get("pause_until", 0.0)):
+                        await self._sleep(5)
+                        continue
                     decision = planner.trading_decision(
                         self._where, self.cfg, self.state)
                     if decision == "wait":
@@ -350,6 +364,8 @@ class TradingBot:
     async def _trade_tick(self) -> None:
         if time.localtime().tm_hour in (23, 0, 1, 2):
             await self._nightly()
+        if not self._can_trade_now():
+            return
         await self.sel_sync.ensure_domain(
             self.browser.page, "trading",
             ["close_ad", "add_pair", "pair_usdjpy",
@@ -360,12 +376,14 @@ class TradingBot:
         await self._ensure_pair()
         await self._maybe_topup_demo()
         await self._set_amount_pct()
-        await self._set_expiry_30()
 
-        detected = await self._detect_direction()
+        detected, volatility = await self._detect_direction_and_vol()
         if detected is None:
             await asyncio.sleep(self._human.pause(1.5, 3.5))
             return
+
+        expiry_seconds = self._choose_expiry(volatility)
+        await self._set_expiry(expiry_seconds)
 
         candidates = ["buy", "sell"]
         hint = self._mind.choose(self._where, "trade", candidates)
@@ -373,27 +391,124 @@ class TradingBot:
             hint = strategist.trading_direction(self._where, detected)
         if hint not in candidates:
             hint = detected
-
         if hint != detected and not self._override_allowed():
             hint = detected
 
-        await self._open_trade(hint)
-        wait_s = random.uniform(
-            self.cfg.get("min_close_seconds", 29) + 2,
-            self.cfg.get("expiry_seconds", 30) + 25)
-        await asyncio.sleep(self._human.pause(
-            min(8.0, wait_s / 4), min(45.0, wait_s)))
+        balance_before = await self._read_balance()
+        await self._open_trade(hint, expiry_seconds)
+        await self._sleep(expiry_seconds + 3)
 
-    def _override_allowed(self) -> bool:
-        last = float(self.state.get("last_trade_ts", 0.0))
-        if time.time() - last < 10:
+        balance_after = await self._read_balance()
+        result_ok = self._judge_result(balance_before, balance_after)
+        self._record_result(hint, result_ok, balance_before, balance_after)
+        await asyncio.sleep(self._human.pause(4, 12))
+
+    def _can_trade_now(self) -> bool:
+        max_day = int(self.cfg.get("max_trades_per_day", 0) or 0)
+        if max_day > 0 and int(self.state.get("daily_trades", 0)) >= max_day:
             return False
-        try:
-            h = self._mind.hypothesis(self._where, "trade", "buy")
-            h2 = self._mind.hypothesis(self._where, "trade", "sell")
-            return h["samples"] >= 5 and h2["samples"] >= 5
-        except Exception:
+        loss_limit = float(self.cfg.get("max_daily_loss", 0.0) or 0.0)
+        if loss_limit > 0 and float(self.state.get("daily_pnl", 0.0)) <= -loss_limit:
             return False
+        if int(self.state.get("loss_streak", 0)) >= 2:
+            pause = random.uniform(240, 600)
+            self.state["pause_until"] = time.time() + pause
+            self.state["loss_streak"] = 0
+            self._save_state()
+            log.info("[%s] 2 losses in a row → pause %.0fs",
+                     self.account_id, pause)
+            return False
+        max_streak = int(self.cfg.get("max_consecutive_trades", 0) or 0)
+        if max_streak > 0:
+            recent = self.state.get("trades", [])[-max_streak:]
+            if len(recent) >= max_streak:
+                pause = random.uniform(90, 240)
+                self.state["pause_until"] = time.time() + pause
+                self._save_state()
+                return False
+        return True
+
+    def _judge_result(self, before: Optional[float],
+                      after: Optional[float]) -> Optional[bool]:
+        if before is None or after is None:
+            return None
+        return after > before + 0.005
+
+    def _record_result(self, direction: str, ok: Optional[bool],
+                       before: Optional[float],
+                       after: Optional[float]) -> None:
+        if ok is None:
+            return
+        if before is not None and after is not None:
+            delta = after - before
+            self.state["daily_pnl"] = float(
+                self.state.get("daily_pnl", 0.0)) + delta
+            if self.state.get("initial_balance", 0.0) in (0.0, None):
+                self.state["initial_balance"] = before
+        self.state["daily_trades"] = int(
+            self.state.get("daily_trades", 0)) + 1
+        if ok:
+            self.state["loss_streak"] = 0
+        else:
+            self.state["loss_streak"] = int(
+                self.state.get("loss_streak", 0)) + 1
+        self.state["trades"].append({
+            "ts": time.time(), "dir": direction,
+            "ok": bool(ok),
+            "balance_before": before,
+            "balance_after": after,
+        })
+        self.state["trades"] = self.state["trades"][-200:]
+        self._save_state()
+        outcome = "ok" if ok else "fail"
+        learner.trade(self._where, direction, bool(ok),
+                      score=1.0 if ok else 0.0,
+                      meta={"pair": self.cfg["pair"],
+                            "pnl": (after - before)
+                            if before is not None and after is not None
+                            else 0.0})
+        self._mind.record(self._where, "trade", direction,
+                          outcome, 1.0 if ok else 0.0)
+        log.info("[%s] trade %s → %s (pnl=%.2f, day=%.2f)",
+                 self.account_id, direction, outcome,
+                 (after - before)
+                 if before is not None and after is not None else 0.0,
+                 float(self.state.get("daily_pnl", 0.0)))
+
+    def _choose_expiry(self, volatility: float) -> int:
+        base = int(self.cfg.get("expiry_seconds", 30) or 30)
+        if base >= 60:
+            return base
+        high = volatility >= 0.0012
+        mid = volatility >= 0.0004
+        if high:
+            return int(self.cfg.get("expiry_short", 60))
+        if mid:
+            return int(self.cfg.get("expiry_mid", 120))
+        return int(self.cfg.get("expiry_long", 180))
+
+    async def _set_expiry(self, seconds: int) -> None:
+        page = self.browser.page
+        label_map = {30: "30-е", 60: "1 мин", 120: "2 мин",
+                     180: "3 мин", 300: "5 мин"}
+        target_label = label_map.get(seconds, f"{seconds//60} мин")
+        sel = await self._find("expiry_btn", timeout=3500)
+        if sel:
+            await self._click_el(sel)
+            await asyncio.sleep(self._human.pause(0.5, 1.2))
+            try:
+                opt = await page.query_selector(
+                    f'text="{target_label}"')
+                if opt and await opt.is_visible():
+                    await self._click_el(opt)
+                    await asyncio.sleep(self._human.pause(0.4, 1.0))
+                    return
+            except Exception:
+                pass
+            opt = await self._find("expiry_opt", timeout=2000)
+            if opt:
+                await self._click_el(opt)
+                await asyncio.sleep(self._human.pause(0.4, 1.0))
 
     async def _nightly(self) -> None:
         today = time.strftime("%Y-%m-%d")
@@ -488,32 +603,7 @@ class TradingBot:
         await page.keyboard.press("Backspace")
         await self._human.type_text(page, f"{amount:.2f}")
 
-    async def _set_expiry_30(self) -> None:
-        page = self.browser.page
-        sel = await self._find("expiry_btn", timeout=3500)
-        if sel:
-            await self._click_el(sel)
-            await asyncio.sleep(self._human.pause(0.5, 1.2))
-            opt = await self._find("expiry_opt", timeout=3000)
-            if opt:
-                await self._click_el(opt)
-                await asyncio.sleep(self._human.pause(0.4, 1.0))
-        try:
-            txt = await page.inner_text("body")
-            m = re.search(
-                r"(\d{1,2})\s*(?:сек|s\b|seconds?)", txt, re.I)
-            if m and int(m.group(1)) < \
-                    self.cfg["min_close_seconds"] and sel:
-                await self._click_el(sel)
-                await asyncio.sleep(self._human.pause(0.4, 0.9))
-                opt = await self._find("expiry_opt",
-                                       timeout=2000)
-                if opt:
-                    await self._click_el(opt)
-        except Exception:
-            pass
-
-    async def _detect_direction(self) -> Optional[str]:
+    async def _detect_direction_and_vol(self) -> tuple[Optional[str], float]:
         res = await self._detect_canvas()
         if res is not None:
             return res
@@ -523,9 +613,9 @@ class TradingBot:
         res = await self._detect_price_trend()
         if res is not None:
             return res
-        return None
+        return None, 0.0
 
-    async def _detect_canvas(self) -> Optional[str]:
+    async def _detect_canvas(self):
         page = self.browser.page
         try:
             data = await page.evaluate("""() => {
@@ -557,18 +647,20 @@ class TradingBot:
                 return {up, down};
             }""")
             if not data:
-                return None
-            if data["up"] == 0 and data["down"] == 0:
-                return None
+                return None, 0.0
+            total = data["up"] + data["down"]
+            if total == 0:
+                return None, 0.0
+            vol = abs(data["up"] - data["down"]) / max(1, total)
             if data["up"] > data["down"] * 1.15:
-                return "buy"
+                return "buy", vol
             if data["down"] > data["up"] * 1.15:
-                return "sell"
-            return None
+                return "sell", vol
+            return None, vol
         except Exception:
-            return None
+            return None, 0.0
 
-    async def _detect_dom(self) -> Optional[str]:
+    async def _detect_dom(self):
         page = self.browser.page
         try:
             res = await page.evaluate("""() => {
@@ -598,16 +690,20 @@ class TradingBot:
                 return {up, down};
             }""")
             if not res:
-                return None
+                return None, 0.0
+            total = res["up"] + res["down"]
+            if total == 0:
+                return None, 0.0
+            vol = abs(res["up"] - res["down"]) / max(1, total)
             if res["up"] > res["down"] * 1.15:
-                return "buy"
+                return "buy", vol
             if res["down"] > res["up"] * 1.15:
-                return "sell"
-            return None
+                return "sell", vol
+            return None, vol
         except Exception:
-            return None
+            return None, 0.0
 
-    async def _detect_price_trend(self) -> Optional[str]:
+    async def _detect_price_trend(self):
         page = self.browser.page
         try:
             js = """() => {
@@ -636,20 +732,33 @@ class TradingBot:
             }"""
             p1 = await page.evaluate(js)
             if p1 is None:
-                return None
+                return None, 0.0
             await asyncio.sleep(self._human.pause(1.5, 2.5))
             p2 = await page.evaluate(js)
             if p2 is None:
-                return None
+                return None, 0.0
+            change = abs(p2 - p1) / max(1e-9, p1)
             if p2 > p1 * 1.0001:
-                return "buy"
+                return "buy", change
             if p2 < p1 * 0.9999:
-                return "sell"
-            return None
+                return "sell", change
+            return None, change
         except Exception:
-            return None
+            return None, 0.0
 
-    async def _open_trade(self, direction: str) -> None:
+    def _override_allowed(self) -> bool:
+        last = float(self.state.get("last_trade_ts", 0.0))
+        if time.time() - last < 10:
+            return False
+        try:
+            h = self._mind.hypothesis(self._where, "trade", "buy")
+            h2 = self._mind.hypothesis(self._where, "trade", "sell")
+            return h["samples"] >= 5 and h2["samples"] >= 5
+        except Exception:
+            return False
+
+    async def _open_trade(self, direction: str,
+                          expiry_seconds: int = 30) -> None:
         key = "buy_btn" if direction == "buy" else "sell_btn"
         btn = await self._find(key, timeout=4000)
         if not btn:
@@ -662,17 +771,8 @@ class TradingBot:
             return
         await self._click_el(btn)
         await asyncio.sleep(self._human.pause(0.8, 1.6))
-        self.state["trades"].append({
-            "ts": time.time(), "dir": direction,
-            "pair": self.cfg["pair"],
-            "pct": self.cfg["trade_pct"]})
-        self.state["trades"] = self.state["trades"][-200:]
         self.state["last_trade_ts"] = time.time()
         self._save_state()
-        learner.trade(self._where, direction, True, 1.0,
-                      meta={"pair": self.cfg["pair"]})
-        self._mind.record(self._where, "trade", direction, "ok", 1.0)
-        log.info("[%s] trade %s", self.account_id, direction)
 
     async def _read_balance(self) -> Optional[float]:
         el = await self._find("balance", timeout=2500)
