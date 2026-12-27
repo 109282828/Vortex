@@ -54,7 +54,8 @@ class TradingBot:
                 pass
         return {"lessons": [], "trades": [], "balance": 0.0,
                 "demo": True, "logged_in": False,
-                "code_attempts": 0, "dream_date": ""}
+                "code_attempts": 0, "dream_date": "",
+                "last_trade_ts": 0.0}
 
     def _save_state(self) -> None:
         self.state_dir.mkdir(parents=True, exist_ok=True)
@@ -177,8 +178,6 @@ class TradingBot:
         end = time.time() + seconds
         while time.time() < end and not self._stop:
             await asyncio.sleep(min(5, end - time.time()))
-
-    # ---------- login ----------
 
     async def _login_flow(self) -> None:
         page = self.browser.page
@@ -348,8 +347,6 @@ class TradingBot:
             pass
         return False
 
-    # ---------- trade ----------
-
     async def _trade_tick(self) -> None:
         if time.localtime().tm_hour in (23, 0, 1, 2):
             await self._nightly()
@@ -364,17 +361,39 @@ class TradingBot:
         await self._maybe_topup_demo()
         await self._set_amount_pct()
         await self._set_expiry_30()
+
         detected = await self._detect_direction()
         if detected is None:
             await asyncio.sleep(self._human.pause(1.5, 3.5))
             return
-        direction = self._mind.choose(
-            self._where, "trade",
-            [d for d in ("buy", "sell") if d == detected])
-        if not direction:
-            direction = detected
-        await self._open_trade(direction)
-        await asyncio.sleep(self._human.pause(8, 45))
+
+        candidates = ["buy", "sell"]
+        hint = self._mind.choose(self._where, "trade", candidates)
+        if hint not in candidates:
+            hint = strategist.trading_direction(self._where, detected)
+        if hint not in candidates:
+            hint = detected
+
+        if hint != detected and not self._override_allowed():
+            hint = detected
+
+        await self._open_trade(hint)
+        wait_s = random.uniform(
+            self.cfg.get("min_close_seconds", 29) + 2,
+            self.cfg.get("expiry_seconds", 30) + 25)
+        await asyncio.sleep(self._human.pause(
+            min(8.0, wait_s / 4), min(45.0, wait_s)))
+
+    def _override_allowed(self) -> bool:
+        last = float(self.state.get("last_trade_ts", 0.0))
+        if time.time() - last < 10:
+            return False
+        try:
+            h = self._mind.hypothesis(self._where, "trade", "buy")
+            h2 = self._mind.hypothesis(self._where, "trade", "sell")
+            return h["samples"] >= 5 and h2["samples"] >= 5
+        except Exception:
+            return False
 
     async def _nightly(self) -> None:
         today = time.strftime("%Y-%m-%d")
@@ -648,9 +667,11 @@ class TradingBot:
             "pair": self.cfg["pair"],
             "pct": self.cfg["trade_pct"]})
         self.state["trades"] = self.state["trades"][-200:]
+        self.state["last_trade_ts"] = time.time()
         self._save_state()
         learner.trade(self._where, direction, True, 1.0,
                       meta={"pair": self.cfg["pair"]})
+        self._mind.record(self._where, "trade", direction, "ok", 1.0)
         log.info("[%s] trade %s", self.account_id, direction)
 
     async def _read_balance(self) -> Optional[float]:
