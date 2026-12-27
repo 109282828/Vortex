@@ -23,8 +23,7 @@ class TradingBot:
     def __init__(self, account_id: str, cfg: dict,
                  browser: BotBrowser, state_dir: Path,
                  creds: dict,
-                 ask_code: Optional[
-                     Callable[[str], Awaitable[str]]] = None,
+                 ask_code: Optional[Callable[[str], Awaitable[str]]] = None,
                  selectors: Optional[SelectorRegistry] = None):
         self.account_id = account_id
         self.cfg = cfg
@@ -57,7 +56,7 @@ class TradingBot:
                 "last_trade_ts": 0.0, "loss_streak": 0,
                 "pause_until": 0.0, "daily_pnl": 0.0,
                 "daily_date": "", "daily_trades": 0,
-                "initial_balance": 0.0}
+                "initial_balance": 0.0, "consecutive_count": 0}
 
     def _save_state(self) -> None:
         self.state_dir.mkdir(parents=True, exist_ok=True)
@@ -70,8 +69,7 @@ class TradingBot:
 
     def _make_captcha(self) -> CaptchaSolver:
         return CaptchaSolver(self.browser, self.state_dir,
-                             ask_code=self.ask_code,
-                             bot_id=self._where)
+                             ask_code=self.ask_code, bot_id=self._where)
 
     def _preload_selectors(self, domain: str) -> None:
         bundles = default_bundles().get(domain, {})
@@ -167,7 +165,8 @@ class TradingBot:
             log.warning("[%s] screencast failed: %s", self.account_id, e)
 
     def _learn(self, where: str, err: str, fix: str) -> None:
-        self.state["lessons"].append({"ts": time.time(), "where": where, "err": err[:200], "fix": fix})
+        self.state["lessons"].append({"ts": time.time(), "where": where,
+                                      "err": err[:200], "fix": fix})
         self.state["lessons"] = self.state["lessons"][-100:]
         self._save_state()
         learner.lesson(self._where, where, err, fix)
@@ -344,12 +343,16 @@ class TradingBot:
         expiry_seconds = self._choose_expiry(volatility)
         await self._set_expiry(expiry_seconds)
         hour = time.localtime().tm_hour
-        candidates = ["buy", "sell"]
-        direction = self._mind.choose(
-            self._where, "trade", candidates, hour=hour, vol_bucket=vol_bucket)
-        if direction not in candidates:
-            direction = strategist.trading_direction(self._where, detected)
-        if direction not in candidates:
+        direction = detected
+        try:
+            h = self._mind.hypothesis(self._where, "trade", detected,
+                                      hour=hour, vol_bucket=vol_bucket)
+            if h.get("samples", 0) >= 5:
+                cand = self._mind.choose(self._where, "trade", ["buy", "sell"],
+                                         hour=hour, vol_bucket=vol_bucket)
+                if cand in ("buy", "sell"):
+                    direction = cand
+        except Exception:
             direction = detected
         balance_before = await self._read_balance()
         await self._open_trade(direction, expiry_seconds)
@@ -381,25 +384,25 @@ class TradingBot:
             pause = random.uniform(240, 600)
             self.state["pause_until"] = time.time() + pause
             self.state["loss_streak"] = 0
+            self.state["consecutive_count"] = 0
             self._save_state()
             log.info("[%s] 2 losses in a row → pause %.0fs", self.account_id, pause)
             return False
         max_streak = int(self.cfg.get("max_consecutive_trades", 0) or 0)
-        if max_streak > 0:
-            recent = self.state.get("trades", [])[-max_streak:]
-            if len(recent) >= max_streak:
-                pause = random.uniform(90, 240)
-                self.state["pause_until"] = time.time() + pause
-                self._save_state()
-                return False
+        if max_streak > 0 and int(self.state.get("consecutive_count", 0)) >= max_streak:
+            pause = random.uniform(90, 240)
+            self.state["pause_until"] = time.time() + pause
+            self.state["consecutive_count"] = 0
+            self._save_state()
+            log.info("[%s] consecutive limit reached → pause %.0fs",
+                     self.account_id, pause)
+            return False
         return True
 
     def _record_result(self, direction: str, ok: Optional[bool],
                        before: Optional[float], after: Optional[float],
                        vol_bucket: str, expiry_seconds: int,
                        detected: str) -> None:
-        if ok is None:
-            return
         pnl = 0.0
         if before is not None and after is not None:
             pnl = after - before
@@ -407,18 +410,22 @@ class TradingBot:
             if self.state.get("initial_balance", 0.0) in (0.0, None):
                 self.state["initial_balance"] = before
         self.state["daily_trades"] = int(self.state.get("daily_trades", 0)) + 1
-        if ok:
+        self.state["consecutive_count"] = int(
+            self.state.get("consecutive_count", 0)) + 1
+        if ok is True:
             self.state["loss_streak"] = 0
-        else:
+        elif ok is False:
             self.state["loss_streak"] = int(self.state.get("loss_streak", 0)) + 1
         self.state["trades"].append({
-            "ts": time.time(), "dir": direction, "ok": bool(ok),
+            "ts": time.time(), "dir": direction, "ok": ok,
             "balance_before": before, "balance_after": after,
             "pnl": round(pnl, 2), "vol": vol_bucket,
             "expiry": expiry_seconds, "detected": detected,
         })
         self.state["trades"] = self.state["trades"][-200:]
         self._save_state()
+        if ok is None:
+            return
         outcome = "ok" if ok else "fail"
         meta = {"pair": self.cfg["pair"], "dir": direction,
                 "vol": vol_bucket, "expiry": expiry_seconds,
@@ -549,13 +556,13 @@ class TradingBot:
 
     async def _detect_direction_and_vol(self):
         res = await self._detect_canvas()
-        if res is not None:
+        if res is not None and res[0] is not None:
             return res
         res = await self._detect_dom()
-        if res is not None:
+        if res is not None and res[0] is not None:
             return res
         res = await self._detect_price_trend()
-        if res is not None:
+        if res is not None and res[0] is not None:
             return res
         return None, 0.0
 
@@ -694,14 +701,22 @@ class TradingBot:
             txt = await el.inner_text() if el else await self.browser.page.inner_text("body")
             txt = (txt or "").replace("\u00a0", " ")
             m = re.search(
-                r"(?:(?:USD|RUB|EUR)\s*)?(\d[\d\s]*(?:[.,]\d+)?)\s*(?:[₽$€]|USD|RUB|EUR)", txt)
+                r"(?:(?:USD|RUB|EUR)\s*)?(\d[\d\s,.]*)\s*(?:[₽$€]|USD|RUB|EUR)", txt)
             if m:
                 raw = m.group(1).replace(" ", "")
                 if raw.count(",") == 1 and raw.count(".") == 0:
-                    raw = raw.replace(",", ".")
+                    if len(raw.split(",")[-1]) == 3:
+                        raw = raw.replace(",", "")
+                    else:
+                        raw = raw.replace(",", ".")
                 elif raw.count(",") >= 1 and raw.count(".") >= 1:
                     raw = raw.replace(",", "")
-                return float(raw)
+                elif raw.count(".") > 1:
+                    raw = raw.replace(".", "")
+                try:
+                    return float(raw)
+                except Exception:
+                    return None
         except Exception:
             pass
         return None
