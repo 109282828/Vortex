@@ -10,6 +10,7 @@ log = get_logger("vortex.analytics")
 
 KPI_TTL = 5.0
 MODULES_TTL = 10.0
+PNL_TTL = 5.0
 
 
 class Analytics:
@@ -18,6 +19,7 @@ class Analytics:
         self.data_dir = data_dir or (app_dir() / "data")
         self._kpi_cache: tuple[float, dict] | None = None
         self._modules_cache: tuple[float, list] | None = None
+        self._pnl_cache: tuple[float, dict] | None = None
 
     def _videos_count(self) -> int:
         try:
@@ -57,6 +59,60 @@ class Analytics:
         except Exception:
             return 0
 
+    def trading_pnl(self, force: bool = False) -> dict:
+        now = time.time()
+        if not force and self._pnl_cache:
+            ts, val = self._pnl_cache
+            if now - ts < PNL_TTL:
+                return val
+
+        today = time.strftime("%Y-%m-%d")
+        daily = 0.0
+        total = 0.0
+        trades_today = 0
+        trades_total = 0
+        wins = 0
+        losses = 0
+        balance = 0.0
+        accounts = 0
+
+        try:
+            for f in self.data_dir.glob("trading_*.json"):
+                try:
+                    st = json.loads(f.read_text("utf-8"))
+                except Exception:
+                    continue
+                accounts += 1
+                if st.get("daily_date") == today:
+                    daily += float(st.get("daily_pnl", 0.0) or 0.0)
+                    trades_today += int(st.get("daily_trades", 0) or 0)
+                total += float(st.get("daily_pnl", 0.0) or 0.0)
+                balance += float(st.get("balance", 0.0) or 0.0)
+                for t in st.get("trades", []) or []:
+                    if "ok" in t:
+                        trades_total += 1
+                        if t.get("ok"):
+                            wins += 1
+                        else:
+                            losses += 1
+        except Exception as e:
+            log.warning("trading_pnl: %s", e)
+
+        winrate = (wins / trades_total) if trades_total else 0.0
+        data = {
+            "daily_pnl": round(daily, 2),
+            "total_pnl": round(total, 2),
+            "trades_today": trades_today,
+            "trades_total": trades_total,
+            "wins": wins,
+            "losses": losses,
+            "winrate": round(winrate, 3),
+            "balance": round(balance, 2),
+            "accounts": accounts,
+        }
+        self._pnl_cache = (now, data)
+        return data
+
     def kpi(self, manager=None, force: bool = False) -> dict:
         now = time.time()
         if not force and self._kpi_cache:
@@ -73,6 +129,7 @@ class Analytics:
         except Exception:
             pass
 
+        pnl = self.trading_pnl(force=force)
         data = {
             "alive": alive,
             "total": len(bots),
@@ -81,6 +138,10 @@ class Analytics:
             "captcha_wins": self._captcha_wins(),
             "trades": self.mem.count_events(kind="trade"),
             "errors": self.mem.count_events(outcome="fail"),
+            "pnl_daily": pnl.get("daily_pnl", 0.0),
+            "pnl_total": pnl.get("total_pnl", 0.0),
+            "winrate": pnl.get("winrate", 0.0),
+            "balance": pnl.get("balance", 0.0),
         }
         self._kpi_cache = (now, data)
         return data
