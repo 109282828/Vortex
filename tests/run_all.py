@@ -23,6 +23,9 @@ CHECKS = [
     ("schedule.block",
      "from core.tiktok import schedule as s; "
      "assert s.current_block()[0]"),
+    ("schedule.best_hours",
+     "from core.tiktok import schedule as s; "
+     "assert isinstance(s.best_hours_from_stats('x'), list)"),
     ("voice.mode",
      "from core.voice import get_voice; "
      "assert get_voice().mode"),
@@ -38,13 +41,21 @@ CHECKS = [
      "assert m.choose('b','trade',['buy','sell']) in ('buy','sell')"),
     ("analytics.kpi",
      "from core.analytics import analytics; "
-     "k = analytics.kpi(manager=None); "
-     "assert 'trades' in k and 'errors' in k"),
+     "k = analytics.kpi(manager=None, force=True); "
+     "assert 'trades' in k and 'pnl_daily' in k"),
+    ("analytics.pnl",
+     "from core.analytics import analytics; "
+     "p = analytics.trading_pnl(force=True); "
+     "assert 'winrate' in p and 'daily_pnl' in p"),
     ("agent.plan",
      "from core.agent import agent; "
      "assert agent._plan('опубликуй видео')[0]['tool'] == 'tiktok_analyze'"),
     ("web_bridge.reexport",
      "from ui.web_bridge import WebBridge; assert WebBridge"),
+    ("config.merge",
+     "from config import store as s; "
+     "d = s._merge_defaults({'trading': {'pair': 'USD/JPY OTC'}}); "
+     "assert 'expiry_short' in d['trading']"),
 ]
 
 def main() -> int:
