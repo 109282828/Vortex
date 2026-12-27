@@ -136,8 +136,13 @@ def _builtin_defaults() -> dict:
         "trading": {
             "site": "https://bdclick.app/smart/DVW5JY",
             "pair": "USD/JPY OTC", "trade_pct": 0.25,
-            "expiry_seconds": 30, "min_close_seconds": 29,
+            "expiry_seconds": 30, "expiry_short": 60,
+            "expiry_mid": 120, "expiry_long": 180,
+            "min_close_seconds": 29,
             "demo_topup": 10000, "max_accounts": 20,
+            "max_trades_per_day": 40,
+            "max_daily_loss": 200,
+            "max_consecutive_trades": 12,
         },
         "anti": {
             "pause_ms": [2000, 45000], "bezier_steps": [18, 42],
@@ -171,10 +176,22 @@ def _load_defaults() -> dict:
             if p.exists() and p.is_file():
                 data = json.loads(p.read_text(encoding="utf-8"))
                 if isinstance(data, dict) and data:
-                    return data
+                    return _merge_defaults(data)
         except Exception:
             continue
     return _builtin_defaults()
+
+
+def _merge_defaults(data: dict) -> dict:
+    base = _builtin_defaults()
+    for section, vals in base.items():
+        if section not in data or not isinstance(data[section], dict):
+            data[section] = vals
+            continue
+        for k, v in vals.items():
+            if k not in data[section]:
+                data[section][k] = v
+    return data
 
 
 def load() -> dict:
@@ -198,7 +215,7 @@ def load() -> dict:
             pass
         return raw
     try:
-        return _walk_unmask(raw)
+        return _walk_unmask(_merge_defaults(raw))
     except Exception:
         return raw
 
