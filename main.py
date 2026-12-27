@@ -88,6 +88,10 @@ class VortexApp:
         self.cfg = cfg_store.load()
         set_level(self.cfg["runtime"]["log_level"])
         self._autostarted = False
+        self._last_bots_sig = ""
+        self._last_kpi_ts = 0.0
+        self._last_modules_ts = 0.0
+        self._last_agent_sig = ""
 
         self.mem = get_memory()
 
@@ -135,8 +139,8 @@ class VortexApp:
         self._rebuild_bots()
         self._send_accounts()
         self._send_cfg()
-        self._send_kpis()
-        self._send_modules()
+        self._send_kpis(force=True)
+        self._send_modules(force=True)
 
         self._timer = QTimer(self.shell)
         self._timer.timeout.connect(self._tick_ui)
@@ -288,6 +292,7 @@ class VortexApp:
             task._bot = bot
             self.manager.register(task)
 
+        self._last_bots_sig = ""
         self._send_bots()
 
     def _asyncio_runner(self, bot):
@@ -300,7 +305,7 @@ class VortexApp:
                 raise
         return runner
 
-    def _send_bots(self) -> None:
+    def _send_bots(self, force: bool = False) -> None:
         bots = self.manager.list_bots()
         payload = []
         for b in bots:
@@ -312,14 +317,26 @@ class VortexApp:
                 "engine": engine,
                 "title": b["bot_id"].split(":", 1)[-1],
             })
-        self.bridge.botsChanged.emit(json.dumps(payload, ensure_ascii=False))
+        sig = json.dumps(payload, ensure_ascii=False)
+        if not force and sig == self._last_bots_sig:
+            return
+        self._last_bots_sig = sig
+        self.bridge.botsChanged.emit(sig)
 
-    def _send_kpis(self) -> None:
-        data = analytics.kpi(manager=self.manager)
+    def _send_kpis(self, force: bool = False) -> None:
+        now = time.time()
+        if not force and now - self._last_kpi_ts < 2.0:
+            return
+        self._last_kpi_ts = now
+        data = analytics.kpi(manager=self.manager, force=force)
         self.bridge.kpisChanged.emit(json.dumps(data, ensure_ascii=False))
 
-    def _send_modules(self) -> None:
-        data = analytics.module_status()
+    def _send_modules(self, force: bool = False) -> None:
+        now = time.time()
+        if not force and now - self._last_modules_ts < 5.0:
+            return
+        self._last_modules_ts = now
+        data = analytics.module_status(force=force)
         self.bridge.modulesChanged.emit(json.dumps(data, ensure_ascii=False))
 
     def _send_timeseries(self, days: int = 7) -> None:
@@ -387,7 +404,10 @@ class VortexApp:
             self._tail_log()
             cur = vortex_agent.current()
             if cur is not None:
-                self.bridge.agentChanged.emit(json.dumps(cur, ensure_ascii=False))
+                sig = json.dumps(cur, ensure_ascii=False, sort_keys=True)
+                if sig != self._last_agent_sig:
+                    self._last_agent_sig = sig
+                    self.bridge.agentChanged.emit(sig)
         except Exception:
             pass
 
