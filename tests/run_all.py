@@ -17,6 +17,12 @@ CHECKS = [
      "@Retry(where='t', tries=1, base=0.001)\n"
      "def f(): return 1\n"
      "assert f() == 1"),
+    ("recovery.supervised",
+     "from core.recovery import Supervised\n"
+     "import time\n"
+     "s = Supervised('t', lambda: time.sleep(0.01))\n"
+     "s.start(); time.sleep(0.05); s.stop(); s.join(timeout=2)\n"
+     "assert not s.is_alive()"),
     ("engines.pick",
      "from core.browser_selector import pick_engine; assert pick_engine('a')"),
     ("schedule.block",
@@ -25,6 +31,9 @@ CHECKS = [
      "from core.tiktok import schedule as s; assert isinstance(s.best_hours_from_stats('x'), list)"),
     ("voice.mode",
      "from core.voice import get_voice; assert get_voice().mode"),
+    ("voice.cfg",
+     "from core.voice import VoiceEngine; v = VoiceEngine('ru', {'use_xtts': False}); "
+     "assert v.mode in ('sapi','none')"),
     ("selectors.reg",
      "from core.selectors import SelectorRegistry; from pathlib import Path; "
      "import tempfile; d = Path(tempfile.mkdtemp()); "
@@ -56,6 +65,8 @@ CHECKS = [
     ("telegram.notifier",
      "from core.notify.telegram import TelegramNotifier; "
      "n = TelegramNotifier(enabled=False); assert n.send('x') is False"),
+    ("telegram.esc",
+     "from core.notify.telegram import esc; assert esc('<a>') == '&lt;a&gt;'"),
     ("security.guard",
      "from core.security import guard; assert guard.is_dangerous('switch to real') is True"),
     ("runtime.keeper",
@@ -67,6 +78,10 @@ CHECKS = [
      "from config import store as s; "
      "d = s._merge_defaults({'trading': {'pair': 'USD/JPY OTC'}}); "
      "assert 'expiry_short' in d['trading'] and 'telegram' in d"),
+    ("planner.cooldown",
+     "from core.planner import Planner; import time; p = Planner(); "
+     "st = {'trades': [{'ts': time.time()}]}; "
+     "assert p.trading_decision('b', {'min_close_seconds': 29}, st) == 'wait'"),
 ]
 
 def main() -> int:
