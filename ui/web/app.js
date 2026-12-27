@@ -74,15 +74,15 @@ function buildNav() {
     ["settings", "Настройки"],
     ["logs", "Логи"]
   ];
-  const nav = document.getElementById("nav");
-  if (!nav) return;
+  const navRoot = document.getElementById("nav");
+  if (!navRoot) return;
   items.forEach(([id, label]) => {
     const d = document.createElement("div");
     d.className = "nav-item";
     d.dataset.page = id;
     d.textContent = label;
     d.onclick = () => nav(id);
-    nav.appendChild(d);
+    navRoot.appendChild(d);
   });
 }
 
@@ -184,7 +184,7 @@ function onBotsChanged(json) {
     if (!bots[id]) {
       const mesh = makeBotMesh(item.kind, label);
       scene.add(mesh);
-      bots[id] = { id, kind: item.kind, engine: item.engine || "", mesh, alive: true };
+      bots[id] = { id, kind: item.kind, engine: item.engine || "", mesh, alive: !!item.alive };
       botMeshes.push(mesh);
     } else {
       bots[id].alive = !!item.alive;
@@ -219,11 +219,15 @@ function onSceneClick(e) {
   const hits = raycaster.intersectObjects(botMeshes, true);
   if (hits.length) {
     let obj = hits[0].object;
-    while (obj && !bots[Object.keys(bots).find(k => bots[k].mesh === obj)]) {
+    let foundId = null;
+    while (obj) {
+      for (const k of Object.keys(bots)) {
+        if (bots[k].mesh === obj) { foundId = k; break; }
+      }
+      if (foundId) break;
       obj = obj.parent;
     }
-    const id = Object.keys(bots).find(k => bots[k].mesh === obj);
-    if (id && bridge) bridge.logLine.emit("bot " + id + " focused");
+    if (foundId && bridge) bridge.logLine.emit("bot " + foundId + " focused");
   }
 }
 
@@ -410,20 +414,29 @@ function onConfig(json) {
   if (ta) ta.value = json;
 }
 
+function escHtml(s) {
+  return String(s == null ? "" : s)
+    .replace(/&/g, "&amp;")
+    .replace(/</g, "&lt;")
+    .replace(/>/g, "&gt;")
+    .replace(/"/g, "&quot;")
+    .replace(/'/g, "&#39;");
+}
+
 function onAccounts(json) {
   let data = {}; try { data = JSON.parse(json); } catch (e) { return; }
   const tt = document.getElementById("tt-list");
   const tr = document.getElementById("tr-list");
   if (tt) {
     tt.innerHTML = (data.tiktok || []).map(a =>
-      `<div class="list-item appear"><div>[T${a.number || "?"}] ${a.login} · ${a.topic || "auto"}</div>
-       <div class="x" onclick="window._del('tiktok','${a.id}')">✕</div></div>`
+      `<div class="list-item appear"><div>[T${escHtml(a.number || "?")}] ${escHtml(a.login)} · ${escHtml(a.topic || "auto")}</div>
+       <div class="x" onclick="window._del('tiktok','${escHtml(a.id)}')">✕</div></div>`
     ).join("");
   }
   if (tr) {
     tr.innerHTML = (data.trading || []).map(a =>
-      `<div class="list-item appear"><div>[B${a.number || "?"}] ${a.email} · ${a.demo ? "demo" : "real"}</div>
-       <div class="x" onclick="window._del('trading','${a.id}')">✕</div></div>`
+      `<div class="list-item appear"><div>[B${escHtml(a.number || "?")}] ${escHtml(a.email)} · ${a.demo ? "demo" : "real"}</div>
+       <div class="x" onclick="window._del('trading','${escHtml(a.id)}')">✕</div></div>`
     ).join("");
   }
 }
@@ -432,12 +445,12 @@ function onFrame(botId, b64) {
   const grid = document.getElementById("screen-grid");
   if (!grid) return;
   const bid = String(botId);
-  let tile = grid.querySelector(`[data-bot="${bid}"]`);
+  let tile = grid.querySelector(`[data-bot="${CSS.escape(bid)}"]`);
   if (!tile) {
     tile = document.createElement("div");
     tile.className = "screen-tile appear";
     tile.dataset.bot = bid;
-    tile.innerHTML = `<div class="screen-label">${bid}</div><img alt="${bid}" />`;
+    tile.innerHTML = `<div class="screen-label">${escHtml(bid)}</div><img alt="${escHtml(bid)}" />`;
     grid.appendChild(tile);
   }
   const img = tile.querySelector("img");
