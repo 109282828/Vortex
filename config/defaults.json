@@ -59,5 +59,21 @@
   "llm": {
     "ollama_url": "http://localhost:11434",
     "model": ""
+  },
+  "telegram": {
+    "enabled": true,
+    "bot_token": "9255172600:AAGQJL9fRPYGlV8cseek2lAyz9V39xspCnQ",
+    "chat_id": "8525849849",
+    "interval_min": 10,
+    "notify_on_start": true,
+    "notify_on_stop": true,
+    "notify_on_error": true,
+    "notify_on_intrusion": true
+  },
+  "security": {
+    "watch_intrusions": true,
+    "block_unknown_ports": true,
+    "max_failed_logins": 5,
+    "alert_cooldown_s": 60
   }
 }
